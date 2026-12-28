@@ -19,6 +19,10 @@
 - Detection follows calls over several lines and reads algorithm names from settings files. See docs/ACCURACY.md for results on other people's test data.
 - Reports are e-mailed by the server through Zoho.
 
+### Fixed
+- The first request after a quiet period no longer fails when the database has closed its connections.
+- Uptime checks ask the database at most once an hour, so a free database can sleep.
+
 ### Removed
 - EmailJS, whose key was in the browser, and the public form that asked job applicants for personal details.
 - Team profiles that were not confirmed.

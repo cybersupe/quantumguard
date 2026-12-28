@@ -457,3 +457,30 @@ def test_api_document_matches_the_code():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert module.build() == (root / "docs/API.md").read_text("utf-8"), "Run: python ops/api_docs.py"
+
+
+def test_dropped_connections_are_replaced(client):
+    """Neon and similar services close idle connections. The next visitor must not see an error."""
+    with api.db_cursor() as one, api.db_cursor() as two:       # put two connections in the pool
+        one.execute("SELECT 1"), two.execute("SELECT 1")
+    with api.db_cursor() as cur:
+        cur.execute("SELECT pg_backend_pid() AS me")
+    api.db_pool._used = {k: 0.0 for k in api.db_pool._used}     # as if a long pause went by
+    import psycopg2
+    killer = psycopg2.connect(api.DATABASE_URL)
+    killer.autocommit = True
+    killer.cursor().execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()")
+    killer.close()
+    for _ in range(api.db_pool.maxconn + 2):                    # and no slot is lost on the way
+        with api.db_cursor() as cur:
+            cur.execute("SELECT 1 AS ok")
+            assert cur.fetchone()["ok"] == 1
+
+
+def test_uptime_checks_do_not_wake_the_database(client, monkeypatch):
+    monkeypatch.setattr(api, "_db_seen", 0.0)
+    assert client.get("/health").json()["db"] == "postgresql"
+    monkeypatch.setattr(api, "db_cursor", lambda: (_ for _ in ()).throw(AssertionError("asked again")))
+    assert client.get("/health").status_code == 200
+    monkeypatch.setattr(api, "_db_seen", 0.0)
+    assert client.get("/health").status_code == 503

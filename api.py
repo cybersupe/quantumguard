@@ -237,18 +237,36 @@ class BlockingPool(ThreadedConnectionPool):
     def __init__(self, minconn, maxconn, **kwargs):
         super().__init__(minconn, maxconn, **kwargs)
         self._slots = threading.BoundedSemaphore(maxconn)
+        self._used: dict[int, float] = {}        # when each connection was last handed back
 
     def getconn(self, key=None):
         if not self._slots.acquire(timeout=10):
             raise psycopg2.OperationalError("connection pool timeout")
         try:
-            return super().getconn(key)
+            while True:
+                conn = super().getconn(key)
+                if self._alive(conn):
+                    return conn
+                super().putconn(conn, key, close=True)
         except Exception:
             self._slots.release()
             raise
 
+    def _alive(self, conn) -> bool:
+        """Databases that sleep when idle drop our connections. Check one before reusing it after a pause."""
+        if time.monotonic() - self._used.get(id(conn), time.monotonic()) < 30:
+            return True
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+            conn.rollback()
+            return True
+        except psycopg2.Error:
+            return False
+
     def putconn(self, conn=None, key=None, close=False):
         try:
+            self._used[id(conn)] = time.monotonic()
             super().putconn(conn, key, close)
         finally:
             self._slots.release()
@@ -1446,13 +1464,20 @@ def root():
             "db": "postgresql" if db_pool else "memory"}
 
 
+_db_seen = 0.0
+
+
 @app.get("/health")
 def health():
-    if db_pool:
+    """Asks the database at most once an hour while it is well, so an uptime check does not keep it awake."""
+    global _db_seen
+    if db_pool and (not _db_seen or time.monotonic() - _db_seen > 3600):
         try:
             with db_cursor() as cur:
                 cur.execute("SELECT 1")
+            _db_seen = time.monotonic()
         except Exception:
+            _db_seen = 0.0
             return JSONResponse({"status": "unhealthy", "version": "4.0.0", "db": "unreachable"}, status_code=503)
     return {"status": "healthy", "version": "4.0.0", "tool": "QuantumGuard",
             "db": "postgresql" if db_pool else "memory (no DATABASE_URL set)"}

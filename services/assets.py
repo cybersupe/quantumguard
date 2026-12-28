@@ -254,7 +254,7 @@ _stop = threading.Event()
 
 
 def _loop() -> None:
-    while not _stop.wait(300):
+    while not _stop.wait(3600):        # checks are daily or weekly; let the database sleep in between
         try:
             run_due()
         except Exception as exc:

@@ -4,7 +4,7 @@ Nothing here has been done yet. The founder approves each release. Allow about a
 
 ## Before the day
 
-1. **Decide where the database lives.** The free Render database expires around January 27, 2027. After that Render keeps it for 14 days, then deletes it. Free databases have no backups.
+1. **Decide where the database lives.** The free Render database expires around January 27, 2027. After that Render keeps it for 14 days, then deletes it. The free choice is Neon: its free plan does not expire. Use the address with **connection pooling switched off**, because the server has its own pool. Neon sleeps after five quiet minutes, and the server is built and tested for that.
 2. **Back up and prove it.** Create an empty throwaway database, then:
 
        DATABASE_URL=<live> SCRATCH_URL=<empty> sh ops/backup.sh backups

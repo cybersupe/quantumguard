@@ -8,13 +8,14 @@ Run on December 28, 2026 on branch `v4/platform`, on a Linux test machine with P
 
 | Check | Result |
 |---|---|
-| Backend: unit, integration, security, tenant separation | 190 passed, none skipped |
+| Backend: unit, integration, security, tenant separation | 192 passed, none skipped |
 | Frontend unit tests | 7 passed |
 | Browser: 27 pages at three sizes, WCAG A and AA rules by axe, all internal links, full sign-up-to-delete journey | 188 checks, 0 problems |
 | Deliberate faults put into the code | 6 of 6 caught |
 | Known vulnerabilities in dependencies (pip-audit, npm audit) | 0 and 0 |
 | Upgrade of a 3.0.0 database, return to 3.0.0 | Both worked |
 | Backup and restore, compared by row counts | Matched |
+| Database that drops idle connections | The next request succeeds |
 | Detection on others' test data, first try | Semgrep set: 64% found, 90% of reports right. OWASP Java set: 75% and 88%. See ACCURACY.md |
 
 Automatic accessibility checks find only part of the problems. Nobody has tested with a screen reader yet.
