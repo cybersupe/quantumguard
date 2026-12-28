@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useRef, Fragment } from "react";
+import React, { useState, useEffect, useRef, Fragment } from "react";
 import "./App.css";
 import emailjs from "@emailjs/browser";
 import { auth, db, signInWithGoogle, canUserScan, incrementScanCount, getUserPlan } from "./firebase";
@@ -6,7 +6,13 @@ import { onAuthStateChanged, signOut } from "firebase/auth";
 import { collection, addDoc, getDocs, query, where, orderBy } from "firebase/firestore";
 import { AuthProvider, useAuth } from "./AuthContext";
 
-const API = "https://quantumguard-api.onrender.com";
+const API = process.env.REACT_APP_API_URL || "https://quantumguard-api.onrender.com";
+
+// Headers proving who is signed in: QuantumGuard token, or a fresh Google (Firebase) ID token.
+const accountHeaders = async (jwtToken) => {
+  const token = jwtToken || (auth.currentUser ? await auth.currentUser.getIdToken() : null);
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
 
 const esc = (s) => String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 
@@ -889,7 +895,7 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
     const doFetch = async () => {
       try {
         let res;
-        const authHeader = jwtToken ? { Authorization: `Bearer ${jwtToken}` } : {};
+        const authHeader = await accountHeaders(jwtToken);
         if (mode === "zip") {
           if (!file) throw new Error("Please select a ZIP file");
           const fd = new FormData(); fd.append("file", file);
@@ -897,9 +903,6 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
         } else if (mode === "github") {
           if (!input) throw new Error("Please enter a GitHub URL");
           res = await fetch(`${API}/scan-github`, { method:"POST", headers:{...authHeader,"Content-Type":"application/json"}, body:JSON.stringify({ github_url:input, ...(githubToken?{github_token:githubToken}:{}) }), signal });
-        } else {
-          if (!input) throw new Error("Please enter a path");
-          res = await fetch(`${API}/scan`, { method:"POST", headers:{...authHeader,"Content-Type":"application/json","x-api-key":"quantumguard-secret-2026"}, body:JSON.stringify({ directory:input }), signal });
         }
         if (res.status === 502 || res.status === 503 || res.status === 504) {
           throw Object.assign(new Error(`Server unavailable (${res.status})`), { isColdStart: true });
@@ -969,7 +972,7 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
     if (!user) { setShowUpgrade(false); onUpgrade(); return; }
     setUpgradeLoading(true);
     try {
-      const res = await fetch(`${API}/create-checkout-session`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user_id: user.uid || String(user.id), user_email: user.email }) });
+      const res = await fetch(`${API}/create-checkout-session`, { method: "POST", headers: { ...(await accountHeaders(jwtToken)), "Content-Type": "application/json" }, body: JSON.stringify({}) });
       const data = await res.json();
       if (data.url) { window.location.href = data.url; return; }
       if (!data.url) throw new Error(typeof data.detail === "string" ? data.detail : "Checkout unavailable");
@@ -1337,7 +1340,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
 
       <Panel title="Scan Target" accent>
         <div style={{ display:"flex", gap:8, marginBottom:14, flexWrap:"wrap", alignItems:"center" }}>
-          {[{id:"github",label:"🔗 GitHub URL"},{id:"zip",label:"📁 Upload ZIP"},{id:"path",label:"🖥️ Server Path"}].map(m=>(
+          {[{id:"github",label:"🔗 GitHub URL"},{id:"zip",label:"📁 Upload ZIP"}].map(m=>(
             <button key={m.id} onClick={()=>setMode(m.id)} style={btnStyle(mode===m.id)}>{m.label}</button>
           ))}
           <button onClick={handleDemo} style={{ marginLeft:"auto", padding:"7px 16px", borderRadius:8, background:"linear-gradient(135deg,rgba(99,102,241,0.18),rgba(59,130,246,0.12))", border:"1px solid rgba(99,102,241,0.4)", color:"#a5b4fc", cursor:"pointer", fontSize:11, fontWeight:700, fontFamily:"inherit", whiteSpace:"nowrap", boxShadow:"0 2px 8px rgba(99,102,241,0.15)" }}>▶ Try Demo — OWASP WebGoat</button>
@@ -1347,7 +1350,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
             <input type="file" accept=".zip" onChange={e=>setFile(e.target.files[0])} style={{ flex:1, minWidth:200, padding:"9px 14px", borderRadius:8, border:`1.5px solid ${C.panelBorder}`, background:C.input, color:C.text, fontSize:13 }} />
             <button onClick={handleScan} disabled={loading} style={{ padding:"9px 24px", borderRadius:8, background:"linear-gradient(135deg,#22c55e,#16a34a)", color:C.white, border:"none", cursor:"pointer", fontSize:13, fontWeight:600, boxShadow:"0 4px 12px rgba(34,197,94,0.3)", transition:"all 0.2s" }}>{loading?"Scanning...":"▶ Run Scan"}</button>
           </div>
-        ) : mode==="github" ? (
+        ) : (
           <div>
             <div style={{ display:"flex", gap:10, marginBottom:8, flexWrap:"wrap" }}>
               <input value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>e.key==="Enter"&&handleScan()} placeholder="https://github.com/username/repo" style={{ flex:1, minWidth:200, padding:"9px 14px", borderRadius:8, border:`1.5px solid ${C.panelBorder}`, background:C.input, color:C.text, fontSize:13 }} />
@@ -1357,11 +1360,6 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
               <button onClick={()=>setShowToken(!showToken)} style={{ background:"transparent", border:`1px solid ${C.panelBorder}`, borderRadius:6, padding:"4px 12px", cursor:"pointer", color:C.muted, fontSize:11 }}>🔒 {showToken?"Hide Token":"Private Repo"}</button>
               {showToken&&<input value={githubToken} onChange={e=>setGithubToken(e.target.value)} placeholder="GitHub Personal Access Token" type="password" style={{ flex:1, padding:"4px 12px", borderRadius:6, border:`1px solid ${C.panelBorder}`, background:C.input, color:C.text, fontSize:11 }} />}
             </div>
-          </div>
-        ) : (
-          <div style={{ display:"flex", gap:10, flexWrap:"wrap" }}>
-            <input value={input} onChange={e=>setInput(e.target.value)} placeholder="/app/src" style={{ flex:1, minWidth:200, padding:"9px 14px", borderRadius:8, border:`1.5px solid ${C.panelBorder}`, background:C.input, color:C.text, fontSize:13 }} />
-            <button onClick={handleScan} disabled={loading} style={{ padding:"9px 24px", borderRadius:8, background:"linear-gradient(135deg,#22c55e,#16a34a)", color:C.white, border:"none", cursor:"pointer", fontSize:13, fontWeight:600, transition:"all 0.2s" }}>{loading?"Scanning...":"▶ Run Scan"}</button>
           </div>
         )}
         {loading && (
@@ -1825,8 +1823,8 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
                           try {
                             await fetch(`${API}/rate`, {
                               method:"POST",
-                              headers:{"Content-Type":"application/json"},
-                              body: JSON.stringify({ rating, comment: ratingComment || null, user_id: user?.uid || (user?.id ? String(user.id) : null), scan_id: null }),
+                              headers:{...(await accountHeaders(jwtToken)),"Content-Type":"application/json"},
+                              body: JSON.stringify({ rating, comment: ratingComment || null, scan_id: null }),
                             });
                           } catch(_) {}
                           setRatingLoading(false);
@@ -2188,6 +2186,7 @@ function OrgPage({ user }) {
   const [inviteRole, setInviteRole]   = useState("member");
   const [inviting, setInviting]       = useState(false);
   const [removing, setRemoving]       = useState(null);
+  const [invites, setInvites]       = useState([]);
   const [msg, setMsg]               = useState(null); // { type: "ok"|"err", text }
 
   const authH = jwtToken ? { Authorization: `Bearer ${jwtToken}` } : {};
@@ -2206,6 +2205,8 @@ function OrgPage({ user }) {
             .then(r => r.json()).then(s => setScans(s.scans || [])).catch(() => {});
         } else {
           setOrg(null);
+          fetch(`${API}/org/invitations`, { headers: authH })
+            .then(r => r.json()).then(i => setInvites(i.invitations || [])).catch(() => {});
         }
       })
       .catch(() => setOrg(null))
@@ -2234,6 +2235,15 @@ function OrgPage({ user }) {
       if (!r.ok) { flash("err", d.detail || "Unable to send invite. Please try again."); } else { flash("ok", d.message); setInviteEmail(""); loadOrg(); }
     } catch { flash("err", "Unable to connect. Please check your connection and try again."); }
     setInviting(false);
+  };
+
+  const answerInvite = async (id, decision) => {
+    try {
+      const r = await fetch(`${API}/org/invitations/${id}/${decision}`, { method: "POST", headers: authH });
+      const d = await r.json();
+      flash(r.ok ? "ok" : "err", r.ok ? d.message : d.detail || "Unable to answer the invitation.");
+      loadOrg();
+    } catch { flash("err", "Unable to connect. Please check your connection and try again."); }
   };
 
   const handleRemove = async (email) => {
@@ -2274,6 +2284,17 @@ function OrgPage({ user }) {
 
   if (!org) return (
     <div style={{ padding: 20, maxWidth: 520 }}>
+      {invites.map(i => (
+        <Panel key={i.id} title={`Invitation: ${i.org_name}`} accent>
+          <div style={{ fontSize: 13, color: C.muted, marginBottom: 14, lineHeight: 1.6 }}>
+            {i.invited_by || "An administrator"} invited you to join as {i.role}. {["member", "admin"].includes(i.role) ? "If you accept, the scans you run from then on are visible to this organization." : "You will see its scan history. Your own scans stay private."}
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button onClick={() => answerInvite(i.id, "accept")} style={{ padding: "9px 20px", borderRadius: 8, background: C.green, border: "none", color: C.white, cursor: "pointer", fontSize: 13, fontWeight: 700 }}>Accept</button>
+            <button onClick={() => answerInvite(i.id, "decline")} style={{ padding: "9px 20px", borderRadius: 8, background: "transparent", border: `1px solid ${C.panelBorder}`, color: C.textMid, cursor: "pointer", fontSize: 13 }}>Decline</button>
+          </div>
+        </Panel>
+      ))}
       <Panel title="Create Organization">
         <div style={{ marginBottom: 20 }}>
           <div style={{ fontSize: 13, color: C.muted, marginBottom: 16, lineHeight: 1.6 }}>
@@ -2386,14 +2407,16 @@ function OrgPage({ user }) {
                   <label style={{ fontSize: 10, color: C.muted, fontWeight: 600, textTransform: "uppercase", letterSpacing: ".05em", display: "block", marginBottom: 5 }}>Role</label>
                   <select value={inviteRole} onChange={e => setInviteRole(e.target.value)} style={{ width: "100%", padding: "9px 12px", borderRadius: 8, border: `1px solid ${C.panelBorder}`, background: C.input, color: C.text, fontSize: 12, outline: "none", cursor: "pointer" }}>
                     <option value="member">Member</option>
-                    <option value="admin">Admin</option>
+                    <option value="viewer">Viewer</option>
+                    <option value="auditor">Auditor</option>
+                    {isOwner && <option value="admin">Admin</option>}
                   </select>
                 </div>
                 <button onClick={handleInvite} disabled={inviting || !inviteEmail.trim()} style={{ padding: "9px 20px", borderRadius: 8, background: inviting ? C.greenDark : C.green, border: "none", color: C.white, cursor: inviting ? "not-allowed" : "pointer", fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" }}>
                   {inviting ? "Inviting..." : "Invite"}
                 </button>
               </div>
-              <div style={{ fontSize: 11, color: C.muted, marginTop: 10 }}>The user must already have a QuantumGuard account.</div>
+              <div style={{ fontSize: 11, color: C.muted, marginTop: 10 }}>They join after accepting the invitation on their own Organization page. Invitations expire after 7 days.</div>
             </Panel>
           )}
         </>
@@ -2605,7 +2628,6 @@ function DocsPage() {
           {method:"POST",path:"/public-scan-zip", auth:"None",            desc:"Upload ZIP file (max 10MB)"},
           {method:"POST",path:"/check-agility",   auth:"None",            desc:"Check crypto agility"},
           {method:"POST",path:"/analyze-tls",     auth:"None",            desc:"Analyze TLS"},
-          {method:"POST",path:"/scan",            auth:"x-api-key header",desc:"Scan server path"},
           {method:"GET", path:"/health",          auth:"None",            desc:"Returns {status: healthy}"},
         ].map((e,i)=>(
           <div key={i} style={{ display:"flex", gap:12, padding:"10px 0", borderBottom:i<5?`1px solid ${C.panelBorder}`:"none", flexWrap:"wrap", alignItems:"center" }}>
@@ -4640,6 +4662,7 @@ function AuthModal({ mode: initialMode, onClose, onSuccess }) {
 
 // ── BillingPage ───────────────────────────────────────────────
 function BillingPage({ user, plan, onUpgrade, onManageBilling }) {
+  const { jwtToken } = useAuth();
   const [info, setInfo] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showCancelModal, setShowCancelModal] = useState(false);
@@ -4648,26 +4671,24 @@ function BillingPage({ user, plan, onUpgrade, onManageBilling }) {
 
   useEffect(() => {
     if (!user) { setLoading(false); return; }
-    const uid = user.uid || String(user.id);
-    fetch(`${API}/billing-info`, {
+    accountHeaders(jwtToken).then(h => fetch(`${API}/billing-info`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ user_id: uid, user_email: user.email }),
-    })
-      .then(r => r.json())
+      headers: { ...h, "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }))
+      .then(r => r.ok ? r.json() : null)
       .then(d => setInfo(d))
       .catch(() => setInfo(null))
       .finally(() => setLoading(false));
-  }, [user]);
+  }, [user, jwtToken]);
 
   const handleCancelConfirm = async () => {
     setPortalLoading(true); setPortalError(null);
     try {
-      const uid = user.uid || String(user.id);
       const res = await fetch(`${API}/customer-portal`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: uid, user_email: user.email }),
+        headers: { ...(await accountHeaders(jwtToken)), "Content-Type": "application/json" },
+        body: JSON.stringify({}),
       });
       const data = await res.json();
       if (data.url) { window.location.href = data.url; }
@@ -4846,17 +4867,20 @@ function AppInner() {
   const [checkoutBanner, setCheckoutBanner] = useState(null);
   const [checkoutError, setCheckoutError] = useState(null);
   const [pendingPlanRefresh, setPendingPlanRefresh] = useState(false);
+  const [checkoutSession, setCheckoutSession] = useState(null);
 
   useEffect(() => {
     const uid = user?.uid || (user?.id ? String(user.id) : null);
-    if (uid) { getUserPlan(uid).then(p => setPlan(p)); }
+    if (jwtUser) setPlan(jwtUser.plan || "free");
+    else if (uid) { getUserPlan(uid).then(p => setPlan(p)); }
     else setPlan("free");
-  }, [user]);
+  }, [user, jwtUser]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("checkout") === "success") {
       setCheckoutBanner("success");
+      setCheckoutSession(params.get("session_id"));
       setPendingPlanRefresh(true);
       window.history.replaceState({}, "", window.location.pathname);
     } else if (params.get("checkout") === "cancel") {
@@ -4871,25 +4895,25 @@ function AppInner() {
     if (!uid) return;
     setPendingPlanRefresh(false);
     // Query Stripe directly — doesn't depend on webhook being configured
-    fetch(`${API}/refresh-plan`, {
+    accountHeaders(jwtToken).then(h => fetch(`${API}/refresh-plan`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ user_id: uid, user_email: user.email }),
-    })
+      headers: { ...h, "Content-Type": "application/json" },
+      body: JSON.stringify(checkoutSession ? { session_id: checkoutSession } : {}),
+    }))
       .then(r => r.json())
       .then(d => { if (d.plan === "pro") setPlan("pro"); })
       .catch(() => {
         // Fallback: poll Firestore after 4s in case webhook wrote it
         setTimeout(() => getUserPlan(uid).then(p => setPlan(p)), 4000);
       });
-  }, [pendingPlanRefresh, user]);
+  }, [pendingPlanRefresh, user, jwtToken, checkoutSession]);
 
   const handleUpgrade = () => setShowUpgradeModal(true);
   const handleUpgradeCheckout = async () => {
     if (!user) { setAuthModal("login"); return; }
     setUpgradeLoading(true); setCheckoutError(null);
     try {
-      const res = await fetch(`${API}/create-checkout-session`, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ user_id: user.uid || String(user.id), user_email: user.email }) });
+      const res = await fetch(`${API}/create-checkout-session`, { method:"POST", headers:{ ...(await accountHeaders(jwtToken)), "Content-Type":"application/json"}, body:JSON.stringify({}) });
       const data = await res.json();
       if (data.url) { window.location.href = data.url; return; }
       throw new Error(typeof data.detail === "string" ? data.detail : "Checkout unavailable");
@@ -4899,7 +4923,7 @@ function AppInner() {
     if (!user) return;
     setCheckoutError(null);
     try {
-      const res = await fetch(`${API}/customer-portal`, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ user_id: user.uid || String(user.id), user_email: user.email }) });
+      const res = await fetch(`${API}/customer-portal`, { method:"POST", headers:{ ...(await accountHeaders(jwtToken)), "Content-Type":"application/json"}, body:JSON.stringify({}) });
       const data = await res.json();
       if (data.url) { window.location.href = data.url; }
       else throw new Error("Portal unavailable");

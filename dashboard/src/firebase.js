@@ -3,7 +3,7 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from "firebase/
 import { getFirestore, doc, getDoc, setDoc, updateDoc, increment } from "firebase/firestore";
 
 const firebaseConfig = {
-  apiKey: "AIzaSyDPAkvvr2d3r1Q1X-d_66mATWuM-odC_uc",
+  apiKey: "AIzaSyDPAkvvr2d3r1Q1X-d_66mATWuM-odC_uc", // nosec: Firebase web keys are public identifiers; access is controlled by firestore.rules
   authDomain: "quantumguard-1deb6.firebaseapp.com",
   projectId: "quantumguard-1deb6",
   storageBucket: "quantumguard-1deb6.firebasestorage.app",

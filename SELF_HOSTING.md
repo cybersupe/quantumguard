@@ -61,11 +61,8 @@ cd dashboard
 # Install Node dependencies
 npm install
 
-# Update API URL to point to your local backend
-# Open src/App.js and change line:
-# const API = "https://quantumguard-api.onrender.com";
-# to:
-# const API = "http://localhost:8000";
+# Point the UI at your backend
+export REACT_APP_API_URL=http://localhost:8000
 
 # Start the frontend
 npm start
@@ -93,83 +90,21 @@ python -m http.server 3000
 
 ---
 
-## Step 5 — Environment Variables (Optional)
+## Step 5 — Environment Variables
 
-Create a `.env` file in the root folder:
-
-```env
-# Anthropic API key for AI Fix feature
-ANTHROPIC_API_KEY=sk-ant-your-key-here
-
-# Custom API key for /scan endpoint
-API_SECRET_KEY=your-custom-secret-key
-
-# Max files to scan per request (default: 200)
-MAX_FILES=200
-```
+Copy `.env.example` to `.env`; every setting is explained there. `JWT_SECRET_KEY` is required.
 
 ---
 
-## Docker Deployment (Recommended for Production)
-
-```dockerfile
-# Dockerfile (backend)
-FROM python:3.12-slim
-WORKDIR /app
-COPY requirements.txt .
-RUN pip install -r requirements.txt
-COPY . .
-CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]
-```
+## Docker Compose (Recommended)
 
 ```bash
-# Build and run with Docker
-docker build -t quantumguard-api .
-docker run -p 8000:8000 quantumguard-api
-
-# With environment variables
-docker run -p 8000:8000 \
-  -e ANTHROPIC_API_KEY=your-key \
-  -e MAX_FILES=500 \
-  quantumguard-api
+cp .env.example .env      # set JWT_SECRET_KEY and POSTGRES_PASSWORD
+docker compose up -d --build
+curl http://localhost:8000/health
 ```
 
----
-
-## Docker Compose (Full Stack)
-
-```yaml
-# docker-compose.yml
-version: '3.8'
-services:
-  api:
-    build: .
-    ports:
-      - "8000:8000"
-    environment:
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
-      - MAX_FILES=500
-    restart: unless-stopped
-
-  frontend:
-    build: ./dashboard
-    ports:
-      - "3000:80"
-    depends_on:
-      - api
-    restart: unless-stopped
-```
-
-```bash
-# Start full stack
-docker-compose up -d
-
-# View logs
-docker-compose logs -f
-
-# Stop
-docker-compose down
-```
+This starts PostgreSQL, Redis and the API on localhost only. Put an HTTPS reverse proxy in front.
 
 ---
 
@@ -204,7 +139,7 @@ curl -X POST http://localhost:8000/analyze-tls \
 | `/public-scan-zip` | POST | None | Upload ZIP and scan |
 | `/check-agility` | POST | None | Crypto agility check |
 | `/analyze-tls` | POST | None | TLS domain analysis |
-| `/scan` | POST | API key | Scan server path |
+| `/scan` | POST | API key | Scan server path (only when `LOCAL_SCAN_ROOT` is set) |
 
 ---
 
@@ -228,7 +163,9 @@ VULNERABLE_PATTERNS["MY_CUSTOM_VULN"] = {
 When self-hosting:
 
 - Run behind a reverse proxy (nginx, Caddy) with HTTPS
-- Set a strong `API_SECRET_KEY` for the `/scan` endpoint
+- Leave `LOCAL_SCAN_ROOT` unset unless you need `/scan`; it then also needs a private `API_KEY`
+- Set `TRUSTED_PROXY_HOPS=1` behind one proxy, or every visitor shares one rate limit
+- Set `CORS_ORIGINS` to your UI address
 - Enable firewall rules to restrict access
 - Keep dependencies updated: `pip install -r requirements.txt --upgrade`
 - Monitor logs regularly for unusual activity
@@ -261,7 +198,7 @@ server {
     location /api/ {
         proxy_pass http://localhost:8000/;
         proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 }
 ```
@@ -284,15 +221,12 @@ pip install -r requirements.txt --force-reinstall
 # Make sure API is running
 curl http://localhost:8000/health
 
-# Check CORS — backend allows all origins by default
-# Update API URL in dashboard/src/App.js
+# CORS_ORIGINS on the backend must include the UI address
+# REACT_APP_API_URL must be set when the UI is built
 ```
 
-**Scan times out:**
-```bash
-# Reduce MAX_FILES in environment variables
-MAX_FILES=100
-```
+**Scan reports partial results:**
+Scans stop after 60 seconds or 5,000 files. Exclude folders with a `.quantumguardignore` file.
 
 ---
 

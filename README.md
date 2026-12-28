@@ -65,19 +65,20 @@ Files:    177 scanned · 10 with issues · 1.4ms scan time
 
 | Algorithm | Severity | PQC Replacement | NIST Standard |
 |-----------|----------|-----------------|---------------|
-| RSA | CRITICAL | ML-KEM (CRYSTALS-Kyber) | FIPS 203 |
-| ECC / ECDSA | CRITICAL | ML-DSA (CRYSTALS-Dilithium) | FIPS 204 |
-| Diffie-Hellman | HIGH | ML-KEM (CRYSTALS-Kyber) | FIPS 203 |
-| DSA | HIGH | ML-DSA (CRYSTALS-Dilithium) | FIPS 204 |
-| MD5 | HIGH | SHA-3-256 | FIPS 205 |
-| SHA-1 | HIGH | SHA-3-256 | FIPS 205 |
+| RSA | CRITICAL | ML-KEM | FIPS 203 |
+| ECC / ECDSA | CRITICAL | ML-DSA | FIPS 204 |
+| X25519 / Ed25519 / X448 / Ed448 | HIGH | Hybrid X25519MLKEM768 / ML-DSA | FIPS 203 / 204 |
+| Diffie-Hellman | HIGH | ML-KEM | FIPS 203 |
+| DSA | HIGH | ML-DSA | FIPS 204 |
+| MD5 | HIGH | SHA-256 or SHA3-256 | FIPS 180-4 / 202 |
+| SHA-1 | HIGH | SHA-256 or SHA3-256 | FIPS 180-4 / 202 |
 | RC4 / ARC4 | CRITICAL | AES-256-GCM | — |
 | DES / 3DES | CRITICAL | AES-256-GCM | — |
 | ECB Mode | HIGH | AES-256-GCM | — |
 | Weak TLS | HIGH | TLS 1.3 minimum | — |
 | Hardcoded Secrets | HIGH | Secrets Manager | — |
-| JWT None Algorithm | CRITICAL | HMAC-SHA256 minimum | — |
-| MD4 | CRITICAL | SHA-3-256 | FIPS 205 |
+| JWT None Algorithm | CRITICAL | Verify signatures with an explicit algorithm | — |
+| MD4 | CRITICAL | SHA-256 or SHA3-256 | FIPS 180-4 / 202 |
 
 ### Dependency Scanner (30+ libraries across 6 ecosystems)
 
@@ -119,13 +120,13 @@ Or just go to **[quantumguard.site](https://quantumguard.site)** — no install,
 
 | Method | Endpoint | Auth | Description |
 |--------|----------|------|-------------|
-| POST | `/scan-github` | Optional JWT | Scan any public GitHub repo |
-| POST | `/scan-dependencies` | Optional JWT | Scan package manifests for vulnerable libraries |
+| POST | `/scan-github` | Optional JWT or `X-API-Key` | Scan any public GitHub repo |
+| POST | `/scan-dependencies` | Optional JWT or `X-API-Key` | Scan package manifests for vulnerable libraries |
 | POST | `/public-scan-zip` | None | Upload ZIP file (max 10MB) |
 | POST | `/analyze-tls` | None | Analyze domain TLS quantum readiness |
 | POST | `/check-agility` | None | Check crypto agility score |
-| POST | `/unified-risk` | Optional JWT | Combined code + TLS + agility score |
-| POST | `/export-cbom` | Optional JWT | Cryptographic Bill of Materials (CBOM) |
+| POST | `/unified-risk` | Optional JWT or `X-API-Key` | Combined code + TLS + agility score |
+| POST | `/export-cbom` | Optional JWT or `X-API-Key` | Cryptographic Bill of Materials (CBOM) |
 | GET | `/badge/{owner}/{repo}` | None | Live SVG quantum safety badge |
 | POST | `/auth/register` | None | Register account |
 | POST | `/auth/login` | None | Login |
@@ -135,9 +136,12 @@ Or just go to **[quantumguard.site](https://quantumguard.site)** — no install,
 | POST | `/org/invite` | JWT | Invite team member |
 | GET | `/org/me` | JWT | Org details + member list |
 | GET | `/org/scans` | JWT | Org-wide scan history |
-| POST | `/billing/create-checkout` | JWT | Stripe checkout session |
-| GET | `/billing/status` | JWT | Current plan + limits |
-| GET | `/billing/portal` | JWT | Manage subscription |
+| GET / POST | `/org/invitations`, `/org/invitations/{id}/accept` or `/decline` | JWT | Answer an invitation |
+| PATCH / DELETE | `/org/member/{email}` | JWT, by role | Change role or remove |
+| GET / POST / DELETE | `/org/api-keys` | JWT, owner or admin | Organisation API keys |
+| GET | `/org/audit-log` | JWT, owner, admin or auditor | Security events |
+| POST | `/auth/logout-all`, `/auth/change-password` | JWT | Revoke every session |
+| POST | `/create-checkout-session`, `/refresh-plan`, `/customer-portal`, `/billing-info` | JWT or Google ID token | Billing |
 | GET | `/health` | None | Health check — returns version |
 
 ---
@@ -225,12 +229,12 @@ Critical sectors required to comply by 2027: defense, telecom, energy, banking, 
 
 ## Security
 
-- 🔒 Source code never stored — scanned in memory, deleted immediately after
-- 🛡 ZIP path traversal protection at all extraction call sites  
-- 🚫 SSRF guard — blocks all private IP ranges including AWS metadata
-- 🔑 JWT authentication with sha256_crypt password hashing
-- 📝 Token scrubbing — GitHub tokens, passwords never appear in logs
-- ⚡ Rate limiting by plan — prevents abuse
+- Uploaded and downloaded code is extracted to a private temporary directory and deleted when the scan ends
+- Role-based access, tenant isolation, hashed API keys and an append-only audit log
+- SSRF, ZIP bomb and path traversal protection
+- Secrets found in code are redacted from results
+
+Details: [docs/DEVELOPER.md](docs/DEVELOPER.md).
 
 ---
 
@@ -238,7 +242,7 @@ Critical sectors required to comply by 2027: defense, telecom, energy, banking, 
 
 | Layer | Technology |
 |-------|-----------|
-| Scanner | Python 3.14 — AST + regex + flow analysis |
+| Scanner | Python 3.13 — AST + regex + flow analysis |
 | API | FastAPI + SlowAPI + psycopg2 connection pool |
 | Database | PostgreSQL — users, scan_history, organizations, org_members |
 | Frontend | React 18 — single-file SPA, zero build framework |
@@ -259,7 +263,7 @@ pip install -r requirements.txt
 
 # Set environment variables
 export DATABASE_URL=postgresql://...
-export JWT_SECRET_KEY=your-secret-key
+export JWT_SECRET_KEY="$(openssl rand -hex 32)"   # at least 32 characters
 export STRIPE_SECRET_KEY=sk_...        # optional
 export STRIPE_WEBHOOK_SECRET=whsec_... # optional
 
