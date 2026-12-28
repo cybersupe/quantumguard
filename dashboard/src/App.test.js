@@ -24,3 +24,7 @@ test("billing calls identify the account by token, never by a user id in the bod
       expect(before[i].slice(-80) + after.slice(0, 200)).toMatch(/accountHeaders\(jwtToken\)/));
   }
 });
+
+test("the site does not advertise certifications or features that do not exist", () => {
+  expect(sources.filter((f) => /SOC ?2|SAML|\bSSO\b|FedRAMP/.test(fs.readFileSync(f, "utf8")))).toEqual([]);
+});

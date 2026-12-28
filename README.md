@@ -207,7 +207,7 @@ This blocks any PR with more than 10 critical findings or score below 60.
 |------|-------|-----------|-------------|
 | Free | $0 | 10 | Code scan, TLS analyzer, PDF report, NIST guidance |
 | Pro | $49/mo | 100 | Everything + dependency scanner, GitHub Actions gate, API access |
-| Team | $199/mo | 500 | Everything + org dashboard, multi-repo, SSO/SAML |
+| Team | $199/mo | 500 | Everything + org dashboard, multi-repo |
 | Enterprise | Custom | Unlimited | On-prem Docker, SLA 99.99%, dedicated CSM |
 
 ---
@@ -300,4 +300,4 @@ AGPL v3 — Free for everyone, forever.
 
 ---
 
-*NIST FIPS 203 · FIPS 204 · FIPS 205 · India DST NQM Aligned · Zero Data Retention · SOC 2 Type II — In Progress*
+*NIST FIPS 203 · FIPS 204 · FIPS 205 · India DST NQM Aligned · Zero Data Retention*

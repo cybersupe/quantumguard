@@ -1,5 +1,4 @@
 # QuantumGuard's own rule definitions and demo content name the algorithms they describe
 scanner/*
 dashboard/src/App.js
-dashboard/src/LandingPage.js
 tests/*

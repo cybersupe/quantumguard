@@ -7,10 +7,10 @@ Host QuantumGuard entirely on your own infrastructure. Your code never leaves yo
 ## Why Self-Host?
 
 - **Privacy** — Code stays inside your network. Nothing sent to external servers.
-- **Compliance** — Meets strict data residency requirements (HIPAA, SOC2, GDPR)
+- **Data residency** — You choose where scans run and where results are stored
 - **Speed** — No internet latency for scanning large repos
 - **Control** — Customize patterns, rate limits, and features
-- **Enterprise** — Run behind your firewall with SSO
+- **Enterprise** — Run behind your firewall
 
 ---
 

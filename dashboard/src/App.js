@@ -762,7 +762,7 @@ function UpgradeModal({ onClose, onUpgrade, loading }) {
             You've reached the <strong style={{ color:C.text }}>10 scans/day</strong> limit on the Free plan, or this feature requires Pro.
           </p>
           <div style={{ background:"rgba(34,197,94,0.06)", border:`1px solid ${C.greenMid}`, borderRadius:10, padding:"16px 20px", marginBottom:20 }}>
-            <div style={{ fontSize:13, fontWeight:700, color:C.text, marginBottom:10 }}>Pro Plan — $29/month</div>
+            <div style={{ fontSize:13, fontWeight:700, color:C.text, marginBottom:10 }}>Pro Plan</div>
             {["Unlimited scans","AI-powered fix suggestions","Team members (5 seats)","API access","Priority support","Migration tracker"].map((f,i)=>(
               <div key={i} style={{ display:"flex", gap:8, marginBottom:6, alignItems:"center" }}>
                 <span style={{ color:C.green, fontWeight:700, fontSize:13 }}>✓</span>
@@ -771,7 +771,7 @@ function UpgradeModal({ onClose, onUpgrade, loading }) {
             ))}
           </div>
           <button onClick={onUpgrade} disabled={loading} style={{ width:"100%", padding:"12px", borderRadius:10, background:loading?"#166534":C.green, border:"none", color:C.white, cursor:loading?"not-allowed":"pointer", fontSize:14, fontWeight:700, boxShadow:"0 4px 12px rgba(34,197,94,0.3)" }}>
-            {loading?"Redirecting to checkout...":"Upgrade Now — $29/month"}
+            {loading?"Redirecting to checkout...":"Upgrade Now"}
           </button>
           <p style={{ textAlign:"center", fontSize:11, color:C.muted, marginTop:10 }}>Secure checkout via Stripe · Cancel anytime</p>
         </div>
@@ -807,6 +807,7 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
   const [emailInput, setEmailInput] = useState("");
   const [emailSent, setEmailSent] = useState(false);
   const [sendingEmail, setSendingEmail] = useState(false);
+  const [cbomLoading, setCbomLoading] = useState(false);
   const [aiModal, setAiModal] = useState(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResult, setAiResult] = useState(null);
@@ -1028,6 +1029,30 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
     if (!result) return;
     const blob = new Blob(["Severity,File,Line,Code,Fix,Priority,BusinessImpact,Context\n"+result.findings.map(f=>`"${f.severity}","${f.file}","${f.line}","${f.code.replace(/"/g,"'")}","${f.replacement}","${f.priority||""}","${f.business_impact||""}","${f.usage_context||""}"`).join("\n")],{type:"text/csv"});
     const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="quantumguard.csv";a.click();
+  };
+
+  const handleCBOM = async () => {
+    if (!result || cbomLoading) return;
+    setCbomLoading(true); setError(null);
+    try {
+      const headers = await accountHeaders(jwtToken);
+      let request;
+      if (result.github_url) {
+        request = fetch(`${API}/export-cbom`, { method:"POST", headers:{ ...headers, "Content-Type":"application/json" }, body:JSON.stringify({ github_url:result.github_url, ...(githubToken?{github_token:githubToken}:{}) }) });
+      } else {
+        if (!file) throw new Error("Please select the ZIP file again to export its CBOM.");
+        const form = new FormData(); form.append("file", file);
+        request = fetch(`${API}/export-cbom-zip`, { method:"POST", headers, body:form });
+      }
+      const res = await request;
+      const cbom = await res.json();
+      if (!res.ok) throw new Error(typeof cbom.detail === "string" ? cbom.detail : "Unable to export the CBOM.");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(cbom, null, 2)], { type:"application/json" }));
+      a.download = "quantumguard-cbom.cdx.json"; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    } catch (e) { setError(safeErr(e, "Unable to export the CBOM. Please try again.")); }
+    setCbomLoading(false);
   };
 
   const handlePDF = () => {
@@ -1540,7 +1565,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
           {result.scan_summary&&(
             <Panel title="Scan Summary" accent>
               <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:10, marginBottom:result.scan_summary.languages_detected?.length>0?14:0 }}>
-                {[["Files Scanned",result.scan_summary.files_scanned,"📁",C.green],["Files With Issues",result.scan_summary.files_with_issues,"⚠️",C.amber],["Scan Time",`${result.scan_summary.scan_time??"—"}s`,"⏱",C.blue],["Confidence",result.scan_summary.overall_confidence??"—","🎯",C.textMid]].map(([label,value,icon,color])=>(
+                {[["Files Scanned",result.scan_summary.files_scanned,"📁",C.green],["Files With Issues",result.scan_summary.files_with_issues,"⚠️",C.amber],["Scan Time",`${result.scan_summary.scan_time??"—"}`.replace(/(\d)$/, "$1s"),"⏱",C.blue],["Confidence",result.scan_summary.overall_confidence??"—","🎯",C.textMid]].map(([label,value,icon,color])=>(
                   <div key={label} style={{ background:C.input, borderRadius:8, padding:"10px 12px", border:`1px solid ${C.panelBorder}`, textAlign:"center" }}>
                     <div style={{ fontSize:18, marginBottom:4 }}>{icon}</div>
                     <div style={{ fontSize:18, fontWeight:800, color }}>{value}</div>
@@ -1585,6 +1610,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
               <button onClick={handlePDF} style={{ padding:"8px 16px", borderRadius:8, background:"linear-gradient(135deg,#22c55e,#16a34a)", color:C.white, border:"none", cursor:"pointer", fontSize:12, fontWeight:600, boxShadow:"0 2px 8px rgba(34,197,94,0.3)", transition:"all 0.2s" }}>📄 PDF Report</button>
               <button onClick={handleNIST} style={{ padding:"8px 16px", borderRadius:8, background:"rgba(59,130,246,0.15)", color:"#60a5fa", border:"1px solid rgba(59,130,246,0.3)", cursor:"pointer", fontSize:12, fontWeight:600, transition:"all 0.2s" }}>🏛 NIST Report</button>
               <button onClick={handleCSV} style={{ padding:"8px 16px", borderRadius:8, background:"rgba(34,197,94,0.1)", color:C.green, border:"1px solid rgba(34,197,94,0.3)", cursor:"pointer", fontSize:12, fontWeight:600, transition:"all 0.2s" }}>📊 CSV Export</button>
+              {!result._isDemo && <button onClick={handleCBOM} disabled={cbomLoading} style={{ padding:"8px 16px", borderRadius:8, background:"rgba(139,92,246,0.12)", color:"#a78bfa", border:"1px solid rgba(139,92,246,0.3)", cursor:"pointer", fontSize:12, fontWeight:600 }}>{cbomLoading ? "Exporting..." : "📦 CBOM JSON"}</button>}
             </div>
             <div style={{ display:"flex", gap:8, flexWrap:"wrap" }}>
               <input value={emailInput} onChange={e=>setEmailInput(e.target.value)} placeholder="Email report to..." type="email" style={{ flex:1, minWidth:200, padding:"8px 14px", borderRadius:8, border:`1px solid ${C.panelBorder}`, background:C.input, color:C.text, fontSize:12 }} />
@@ -3921,7 +3947,6 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
       { feature:"Organization dashboard",        free:false, pro:false, team:true,  enterprise:true },
       { feature:"Member management & invites",   free:false, pro:false, team:true,  enterprise:true },
       { feature:"Org-wide scan history",         free:false, pro:false, team:true,  enterprise:true },
-      { feature:"SSO / SAML",                    free:false, pro:false, team:false, enterprise:true },
       { feature:"Audit logs",                    free:false, pro:false, team:true,  enterprise:true },
     ]},
     { category:"Support & SLA", rows:[
@@ -3956,7 +3981,7 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
     { name:"Free",       price:"$0",    period:"",    desc:"For developers exploring PQC",     features:["10 scans/day","RSA, ECC, DH detection","TLS analyzer","PDF + CSV + CBOM export","Dependency scanner"],     cta:"Start Free — No Signup",  highlight:false },
     { name:"Pro",        price:"$49",   period:"/mo", desc:"For security-conscious teams",     features:["100 scans/day","All 12 vuln types","NIST migration guidance","GitHub Actions CI gate","REST API access"],   cta:"Start Free Trial",        highlight:true  },
     { name:"Team",       price:"$199",  period:"/mo", desc:"Org-wide visibility & compliance", features:["500 scans/day","Everything in Pro","Organization dashboard","Webhook notifications","Priority support"],     cta:"Start Free Trial",        highlight:false },
-    { name:"Enterprise", price:"Custom",period:"",    desc:"Air-gapped or on-premise",        features:["Unlimited scans","On-premise Docker image","SSO / SAML","SLA 99.99%","Dedicated CSM"],                      cta:"Contact Sales",           highlight:false },
+    { name:"Enterprise", price:"Custom",period:"",    desc:"Air-gapped or on-premise",        features:["Unlimited scans","On-premise Docker image","SLA 99.99%","Dedicated CSM"],                      cta:"Contact Sales",           highlight:false },
   ];
 
   return (
