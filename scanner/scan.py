@@ -17,16 +17,17 @@
 
 import os
 import re
-import math
 import time
+import fnmatch
 import json
 from collections import defaultdict
 from datetime import datetime
 from typing import Dict, List, Any, Optional, Set, Tuple
 
-from scanner.patterns import VULNERABLE_PATTERNS, SEVERITY_SCORE
+from scanner.patterns import VULNERABLE_PATTERNS, mask_prose
 from scanner.ast_scanner import scan_python_ast
-from scanner.js_ast_scanner import scan_js_directory
+from scanner.pqc_readiness import uses_ml_kem
+from scanner.js_ast_scanner import scan_js_file
 
 # ── Directories always skipped ────────────────────────────────
 SKIP_DIRS: Set[str] = {
@@ -43,7 +44,6 @@ LIBRARY_PATH_INDICATORS: Set[str] = {
     "external", "deps", "dependencies", "node_modules",
     "dist", "build", "out", "target", "generated", "gen",
     "bower_components", "jspm_packages", "site-packages",
-    "lib", "libs",
 }
 
 # PHASE 3: Library filenames
@@ -102,8 +102,42 @@ SUPPORTED_EXTENSIONS = (
     ".py", ".java", ".go",
     ".rs", ".c", ".cpp", ".cc", ".h", ".hpp",
 )
-MAX_FILES       = 200
+MAX_FILES       = 5000
+MAX_FILE_BYTES  = 1024 * 1024
+MAX_SCAN_SECONDS = 60
 MAX_LINE_LENGTH = 500
+
+# One name per algorithm family. Without this the same line was reported (and scored)
+# twice, e.g. as "RSA" and "RSA_GO", or "ECC" and "ECC/ECDSA/ECDH".
+CANONICAL_NAMES = {
+    "ECC/ECDSA/ECDH": "ECC", "Diffie-Hellman": "DH", "DES/3DES": "DES", "RC4/ARC4": "RC4",
+    "Blowfish": "BLOWFISH", "JWT_NONE_OR_UNVERIFIED": "JWT_NONE_ALG", "WEAK_SSL_C": "WEAK_TLS",
+    "RAND_C": "WEAK_RANDOM",
+}
+
+
+def canonical_name(name: str) -> str:
+    return CANONICAL_NAMES.get(name) or re.sub(r"_(GO|RUST|C)$", "", name)
+
+
+# Patterns that are only a name (RC4, brainpool) are matched with prose strings blanked out
+_NAME_ONLY = re.compile(r"^(?:\\b|\w|\(\?[!<=][^)]*\))+$")
+
+COMPILED_PATTERNS = [
+    (name, data, [(re.compile(p, 0 if "(?i)" in p else re.IGNORECASE), bool(_NAME_ONLY.match(p))) for p in data["patterns"]])
+    for name, data in VULNERABLE_PATTERNS.items()
+]
+
+_SECRET_VALUE = re.compile(r"""(['"])[^'"]{4,}\1""")
+
+
+def redact_secrets(finding: Dict[str, Any]) -> Dict[str, Any]:
+    """Report where a secret is, never what it is: results are stored, shared and exported."""
+    if finding.get("vulnerability") == "HARDCODED_SECRET":
+        for field in ("code", "snippet"):
+            if finding.get(field):
+                finding[field] = _SECRET_VALUE.sub("'[REDACTED]'", finding[field])
+    return finding
 
 HARDCODED_SECRET_ALLOWLIST = [
     r"(?i)(example|sample|test|fake|dummy|placeholder|your[-_]?|<[^>]+>|\.\.\.|xxx)",
@@ -364,7 +398,7 @@ def get_executive_risk(vuln_name: str, usage_context: str, confidence_label: str
 
 ROOT_CAUSE_MAP = {
     "RSA":              "classical asymmetric key generation — quantum-vulnerable via Shor's algorithm",
-    "ECC":              "elliptic curve key generation over NIST curves — quantum-vulnerable via Shor's algorithm",
+    "ECC":              "elliptic curve cryptography — quantum-vulnerable via Shor's algorithm",
     "DH":               "Diffie-Hellman key exchange — quantum-vulnerable via Shor's algorithm",
     "DSA":              "DSA signature scheme — quantum-vulnerable",
     "MD5":              "broken hash function — cryptographically compromised",
@@ -494,12 +528,13 @@ def _is_test_or_docs_path(filepath: str) -> bool:
 
 def _get_risk_explanation(vuln_name: str) -> str:
     RISK_MAP = {
-        "RSA":              "RSA will be broken by Shor's Algorithm on quantum computers. NIST deadline: 2030.",
-        "ECC":              "Elliptic curve cryptography over NIST curves is vulnerable to Shor's Algorithm.",
+        "RSA":              "RSA will be broken by Shor's Algorithm on quantum computers. NIST deprecates it after 2030 and disallows it after 2035 (IR 8547).",
+        "ECC_MODERN":       "X25519, X448, Ed25519 and Ed448 are strong today but, like all elliptic curves, are broken by Shor's Algorithm. NIST deprecates them after 2030 and disallows them after 2035 (IR 8547).",
+        "ECC":              "Elliptic curve cryptography is broken by Shor's Algorithm. NIST deprecates it after 2030 and disallows it after 2035 (IR 8547).",
         "DH":               "Diffie-Hellman key exchange is quantum-vulnerable via Shor's Algorithm.",
         "DSA":              "DSA signatures are broken by Shor's Algorithm on quantum hardware.",
-        "MD5":              "MD5 is cryptographically broken. Grover's algorithm further weakens hash security.",
-        "SHA1":             "SHA-1 is deprecated. Grover's algorithm halves effective security to ~80 bits.",
+        "MD5":              "MD5 is broken today: collisions take seconds. This is a classical weakness, not a quantum one.",
+        "SHA1":             "SHA-1 has practical collision attacks. This is a classical weakness, not a quantum one.",
         "SHA256_SIGNED":    "SHA-256 with RSA/ECDSA signatures inherits the quantum vulnerability of the asymmetric component.",
         "RC4":              "RC4 is completely broken with multiple practical attacks.",
         "DES":              "DES/3DES are deprecated. Key sizes are insufficient even without quantum threats.",
@@ -527,8 +562,9 @@ def _get_migration_priority(severity: str) -> str:
 
 
 def _deduplicate_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    for f in findings:
+        f["vulnerability"] = canonical_name(f["vulnerability"])
     seen: Dict[tuple, Dict] = {}
-    conf_rank = {"HIGH": 3, "MEDIUM": 2, "LOW": 1}
     for f in findings:
         key = (f["file"], f["line"], f["vulnerability"])
         if key not in seen:
@@ -545,7 +581,7 @@ def _deduplicate_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]
 # Core file scanner
 # ══════════════════════════════════════════════════════════════
 
-def scan_file(filepath: str) -> List[Dict[str, Any]]:
+def scan_file(filepath: str, display_path: Optional[str] = None) -> List[Dict[str, Any]]:
     """
     Scan a single file for vulnerable crypto patterns.
     Applies all 7 phases per finding.
@@ -555,10 +591,12 @@ def scan_file(filepath: str) -> List[Dict[str, Any]]:
         return []   # handled by js_ast_scanner
 
     findings: List[Dict[str, Any]] = []
+    disk_path  = filepath
+    filepath   = display_path or filepath   # classify and report by project path only
     is_test    = _is_test_or_docs_path(filepath)
 
     try:
-        with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+        with open(disk_path, "r", encoding="utf-8", errors="ignore") as f:
             lines_raw = f.readlines()
         code = "".join(lines_raw)
         lines = [l.rstrip("\n") for l in lines_raw]
@@ -617,6 +655,7 @@ def scan_file(filepath: str) -> List[Dict[str, Any]]:
             continue
 
         is_comment = _is_comment_line(line, ext)
+        code_only  = mask_prose(line)
 
         # Get surrounding context for classification
         ctx_start = max(0, line_no - 4)
@@ -628,7 +667,7 @@ def scan_file(filepath: str) -> List[Dict[str, Any]]:
         # Check if this line number is a sensitive use of a tracked variable
         used_sensitively = any(line_no in lnos for lnos in sensitive_uses.values())
 
-        for vuln_name, vuln_data in VULNERABLE_PATTERNS.items():
+        for vuln_name, vuln_data, patterns in COMPILED_PATTERNS:
             # WEAK_RANDOM gates
             if vuln_name == "WEAK_RANDOM":
                 if usage_ctx == "ui":
@@ -636,16 +675,15 @@ def scan_file(filepath: str) -> List[Dict[str, Any]]:
                 if not _is_weak_random_in_crypto_context(line):
                     continue
 
-            patterns = vuln_data.get("patterns", [])
-            for pattern in patterns:
+            for pattern, name_only in patterns:
                 try:
-                    if not re.search(pattern, line, re.IGNORECASE if "(?i)" not in pattern else 0):
+                    if not pattern.search(code_only if name_only else line):
                         continue
 
                     # Skip if already found by AST
                     if ext == ".py":
                         ast_vulns = ast_lines_map.get(line_no, set())
-                        if vuln_name in ast_vulns:
+                        if canonical_name(vuln_name) in {canonical_name(v) for v in ast_vulns}:
                             break
 
                     if vuln_name == "HARDCODED_SECRET" and _is_allowlisted_secret(line):
@@ -699,28 +737,69 @@ def scan_file(filepath: str) -> List[Dict[str, Any]]:
 # Directory scanner
 # ══════════════════════════════════════════════════════════════
 
-def scan_directory(directory: str) -> List[Dict[str, Any]]:
+def _load_ignore(directory: str) -> List[str]:
+    """Glob patterns from .quantumguardignore, one per line; # starts a comment."""
+    try:
+        with open(os.path.join(directory, ".quantumguardignore"), encoding="utf-8", errors="ignore") as handle:
+            lines = [line.strip() for line in handle.read(20_000).splitlines()]
+        return [line for line in lines if line and not line.startswith("#")][:200]
+    except OSError:
+        return []
+
+
+def _mark_hybrid(finding: Dict[str, Any]) -> Dict[str, Any]:
+    """Classical ECDH next to ML-KEM is the recommended transition design, not a defect."""
+    if finding.pop("near_ml_kem", False) and finding["vulnerability"] in ("ECC", "ECC_MODERN"):
+        finding.update(hybrid=True, confidence="LOW", priority="P2",
+                       risk_explanation="Classical curve used in a file that also uses ML-KEM: "
+                                        "likely hybrid key exchange. Confirm both secrets are combined.")
+    return finding
+
+
+def scan_directory(directory: str, stats: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Scan a tree. Paths in the findings are relative to `directory`.
+
+    `stats`, if given, receives files_scanned, timed_out and file_limit_reached.
+    """
     all_findings: List[Dict[str, Any]] = []
-    file_count = 0
+    js_findings: List[Dict[str, Any]] = []
+    stats = stats if stats is not None else {}
+    stats.update(files_scanned=0, files_ignored=0, timed_out=False, file_limit_reached=False)
+    ignore = _load_ignore(directory)
+    deadline = time.monotonic() + MAX_SCAN_SECONDS
 
     for root, dirs, files in os.walk(directory):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-        for file in files:
-            if file_count >= MAX_FILES:
-                break
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for file in sorted(files):
             ext = os.path.splitext(file)[1].lower()
-            if ext in SUPPORTED_EXTENSIONS:
-                filepath = os.path.join(root, file)
-                try:
-                    all_findings.extend(scan_file(filepath))
-                    file_count += 1
-                except Exception as e:
-                    print(f"[QuantumGuard] Skipping {filepath}: {e}")
-        if file_count >= MAX_FILES:
+            if ext not in SUPPORTED_EXTENSIONS and ext not in JS_EXTENSIONS:
+                continue
+            if stats["files_scanned"] >= MAX_FILES:
+                stats["file_limit_reached"] = True
+                break
+            if time.monotonic() > deadline:
+                stats["timed_out"] = True
+                break
+            path = os.path.join(root, file)
+            if os.path.islink(path) or os.path.getsize(path) > MAX_FILE_BYTES:
+                continue
+            rel = os.path.relpath(path, directory).replace(os.sep, "/")
+            if any(fnmatch.fnmatch(rel, pattern) for pattern in ignore):
+                stats["files_ignored"] += 1     # always reported, so exclusions cannot hide
+                continue
+            if ext in JS_EXTENSIONS:
+                found, target = scan_js_file(path, rel), js_findings
+            else:
+                found, target = scan_file(path, rel), all_findings
+            if any(canonical_name(f["vulnerability"]).startswith("ECC") for f in found) and uses_ml_kem(path):
+                for f in found:
+                    f["near_ml_kem"] = True
+            target.extend(found)
+            stats["files_scanned"] += 1
+        if stats["timed_out"] or stats["file_limit_reached"]:
             break
 
-    # JS/TS via dedicated scanner — enrich with phase data
-    js_findings = scan_js_directory(directory)
+    # JS/TS findings — enrich with phase data
     for f in js_findings:
         filepath  = f.get("file", "")
         line_no   = f.get("line", 1)
@@ -748,7 +827,7 @@ def scan_directory(directory: str) -> List[Dict[str, Any]]:
         f["is_library_file"]  = is_lib
 
     all_findings.extend(js_findings)
-    return _deduplicate_findings(all_findings)
+    return [redact_secrets(_mark_hybrid(f)) for f in _deduplicate_findings(all_findings)]
 
 
 # ══════════════════════════════════════════════════════════════
@@ -827,7 +906,7 @@ def is_clean_repo(findings: List[Dict[str, Any]]) -> bool:
 
 def generate_score_explanation(findings: List[Dict[str, Any]], score: int) -> List[str]:
     if not findings or is_clean_repo(findings):
-        return ["Code appears clean. No exploitable crypto risks detected."]
+        return ["No high-risk cryptography matched our rules. This is not proof that none exists."]
 
     explanation = []
     vuln_counts: Dict[Tuple[str,str], int] = {}
@@ -921,7 +1000,7 @@ def generate_scan_summary(directory: str, findings: List[Dict[str, Any]], scan_s
     total_real = high_conf + med_conf
 
     if total_real == 0:
-        overall_confidence, confidence_note = "High", "No findings — high confidence the codebase is clean."
+        overall_confidence, confidence_note = "High", "No known patterns matched. This is not proof that the codebase is free of cryptographic risk."
     elif high_conf / max(total_real,1) >= 0.7:
         overall_confidence = "High"
         confidence_note = f"{high_conf} of {total_real} findings confirmed by AST or direct API call."
@@ -987,7 +1066,7 @@ def check_crypto_agility(directory: str) -> Dict[str, Any]:
             if ext not in supported:
                 continue
             filepath = os.path.join(root, file)
-            if is_library_file(filepath):
+            if is_library_file(os.path.relpath(filepath, directory)):
                 continue  # skip vendor/dist in agility too
             try:
                 with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
@@ -998,7 +1077,7 @@ def check_crypto_agility(directory: str) -> Dict[str, Any]:
                     for pattern, desc, fix in hardcoded_patterns:
                         if re.search(pattern, line):
                             agility_findings.append({
-                                "file":line_no and filepath,"line":line_no,"code":line.strip(),
+                                "file":os.path.relpath(filepath, directory),"line":line_no,"code":_SECRET_VALUE.sub("'[REDACTED]'", line.strip()) if "key" in desc else line.strip(),
                                 "type":"hardcoded","description":desc,"fix":fix,
                                 "recommendation":"Move to environment variable or config file",
                                 "impact":"Hardcoded crypto makes quantum migration expensive and error-prone",
@@ -1006,7 +1085,7 @@ def check_crypto_agility(directory: str) -> Dict[str, Any]:
                     for pattern, desc in configurable_patterns:
                         if re.search(pattern, line):
                             agility_findings.append({
-                                "file":filepath,"line":line_no,"code":line.strip(),
+                                "file":os.path.relpath(filepath, directory),"line":line_no,"code":line.strip(),
                                 "type":"configurable","description":desc,"fix":"Good practice — maintain this pattern",
                                 "recommendation":"Ensure PQC algorithms are available as config options",
                                 "impact":"Configurable crypto enables fast PQC migration",

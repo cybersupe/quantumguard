@@ -84,7 +84,7 @@ CRYPTO_CALLS = {
         "severity":      "CRITICAL",
         "confidence":    "HIGH",
         "replacement":   PQC_MIGRATION_GUIDANCE,
-        "risk":          "Elliptic-curve cryptography over NIST curves is vulnerable to Shor's algorithm.",
+        "risk":          "Elliptic-curve cryptography is vulnerable to Shor's algorithm.",
         "fix":           "Use ML-KEM/FIPS 203 for key establishment and ML-DSA/FIPS 204 for signatures.",
         "migration_priority": "CRITICAL",
     },
@@ -192,11 +192,8 @@ VULNERABLE_IMPORTS = {
     },
 }
 
-# FIX-1: These curves are used in hybrid PQC and are NOT flagged as CRITICAL.
-# Ed25519, Ed448, X25519, X448 are modern curves; they're quantum-vulnerable
-# in theory but are actively used in hybrid PQC deployment (X25519+ML-KEM).
-# Flagging them would cause false positives in PQC-aware codebases.
-SAFE_CURVES = {
+# Reported separately as ECC_MODERN by patterns.py. They are NOT quantum-safe.
+MODERN_CURVES = {
     "ed25519", "ed448", "x25519", "x448",
     "curve25519", "curve448",
     # cryptography library curve classes
@@ -271,13 +268,13 @@ def _get_curve_name(node: ast.AST) -> Optional[str]:
     return None
 
 
-def _is_safe_curve(curve_name: Optional[str]) -> bool:
-    """FIX-1: Return True if the curve is considered safe / used in hybrid PQC."""
+def _is_modern_curve(curve_name: Optional[str]) -> bool:
+    """True for Curve25519/448 names, which patterns.py reports as ECC_MODERN."""
     if not curve_name:
         return False
     # Check last component (e.g. "ec.X25519" -> "X25519")
     short = curve_name.split(".")[-1].lower()
-    return short in {s.lower() for s in SAFE_CURVES}
+    return short in {s.lower() for s in MODERN_CURVES}
 
 
 def _line_has_security_context(line: str) -> bool:
@@ -497,10 +494,10 @@ def scan_python_ast(code: str, file_path: str) -> List[Dict[str, Any]]:
             continue
 
         if func_full_name == "ec.generate_private_key":
-            # FIX-1: Check curve argument — skip safe/hybrid-PQC curves
+            # FIX-1: Curve25519/448 are reported as ECC_MODERN instead
             curve_name = _get_curve_name(node)
-            if _is_safe_curve(curve_name):
-                continue  # Ed25519, X25519, etc. — not flagged
+            if _is_modern_curve(curve_name):
+                continue
             findings.append(_make_finding(file_path, lines, lineno, CRYPTO_CALLS["ecc_private_key"], "AST_SEMANTIC", is_test))
             continue
 

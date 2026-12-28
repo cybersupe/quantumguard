@@ -1,431 +1,115 @@
-# ============================================================
-# QuantumGuard — CBOM Export (CycloneDX 1.4)
-# Copyright (c) 2026 Pavansudheer Payyavula / MANGSRI
-# Licensed under AGPL v3 — github.com/cybersupe/quantumguard
-# Standards: NIST FIPS 203, FIPS 204, FIPS 205
-# ============================================================
-#
-# Drop this file at: scanner/cbom.py
-# ============================================================
+"""CBOM export: Cryptography Bill of Materials in CycloneDX 1.6.
 
+cryptographic-asset components were introduced in CycloneDX 1.6; the earlier 1.4 output
+used them anyway and did not validate. tests/test_scanner.py validates this output
+against the official schema.
+"""
+
+import datetime
 import uuid
-from datetime import datetime
+from typing import Any, Dict, List, Optional
 
-# ── Algorithm metadata map ───────────────────────────────────
-# Maps vulnerability name prefix → CycloneDX crypto component info
-ALGO_META = {
-    "RSA": {
-        "algorithm-type": "asymmetric-encryption",
-        "primitive": "rsa",
-        "quantum_safe": False,
-        "nist_status": "deprecated-by-2030",
-        "replacement": "ML-KEM (CRYSTALS-Kyber) — NIST FIPS 203",
-    },
-    "ECC": {
-        "algorithm-type": "signature",
-        "primitive": "ecdsa",
-        "quantum_safe": False,
-        "nist_status": "deprecated-by-2030",
-        "replacement": "ML-DSA (CRYSTALS-Dilithium) — NIST FIPS 204",
-    },
-    "ECDH": {
-        "algorithm-type": "key-agreement",
-        "primitive": "ecdh",
-        "quantum_safe": False,
-        "nist_status": "deprecated-by-2030",
-        "replacement": "ML-KEM (CRYSTALS-Kyber) — NIST FIPS 203",
-    },
-    "ECDSA": {
-        "algorithm-type": "signature",
-        "primitive": "ecdsa",
-        "quantum_safe": False,
-        "nist_status": "deprecated-by-2030",
-        "replacement": "ML-DSA (CRYSTALS-Dilithium) — NIST FIPS 204",
-    },
-    "DH": {
-        "algorithm-type": "key-agreement",
-        "primitive": "dh",
-        "quantum_safe": False,
-        "nist_status": "deprecated-by-2030",
-        "replacement": "ML-KEM (CRYSTALS-Kyber) — NIST FIPS 203",
-    },
-    "DSA": {
-        "algorithm-type": "signature",
-        "primitive": "dsa",
-        "quantum_safe": False,
-        "nist_status": "deprecated-by-2030",
-        "replacement": "ML-DSA (CRYSTALS-Dilithium) — NIST FIPS 204",
-    },
-    "MD5": {
-        "algorithm-type": "hash",
-        "primitive": "md5",
-        "quantum_safe": False,
-        "nist_status": "broken",
-        "replacement": "SHA-3-256 — NIST FIPS 202",
-    },
-    "SHA1": {
-        "algorithm-type": "hash",
-        "primitive": "sha1",
-        "quantum_safe": False,
-        "nist_status": "deprecated",
-        "replacement": "SHA-3-256 — NIST FIPS 202",
-    },
-    "SHA256_SIGNED": {
-        "algorithm-type": "hash",
-        "primitive": "sha256",
-        "quantum_safe": True,
-        "nist_status": "acceptable",
-        "replacement": "SHA-3-256 preferred for long-term quantum resistance",
-    },
-    "RC4": {
-        "algorithm-type": "stream-cipher",
-        "primitive": "rc4",
-        "quantum_safe": False,
-        "nist_status": "broken",
-        "replacement": "AES-256-GCM — NIST SP 800-38D",
-    },
-    "DES": {
-        "algorithm-type": "block-cipher",
-        "primitive": "des",
-        "quantum_safe": False,
-        "nist_status": "broken",
-        "replacement": "AES-256-GCM — NIST SP 800-38D",
-    },
-    "ECB_MODE": {
-        "algorithm-type": "block-cipher-mode",
-        "primitive": "ecb",
-        "quantum_safe": False,
-        "nist_status": "forbidden",
-        "replacement": "AES-256-GCM — NIST SP 800-38D",
-    },
-    "WEAK_TLS": {
-        "algorithm-type": "protocol",
-        "primitive": "tls",
-        "quantum_safe": False,
-        "nist_status": "deprecated",
-        "replacement": "TLS 1.3 with ML-KEM hybrid key exchange",
-    },
-    "WEAK_KEY_SIZE": {
-        "algorithm-type": "key-size",
-        "primitive": "rsa",
-        "quantum_safe": False,
-        "nist_status": "insufficient",
-        "replacement": "ML-KEM (CRYSTALS-Kyber) — NIST FIPS 203",
-    },
-    "HARDCODED_SECRET": {
-        "algorithm-type": "secret-management",
-        "primitive": "hardcoded-key",
-        "quantum_safe": False,
-        "nist_status": "non-compliant",
-        "replacement": "Use environment variables or secrets manager",
-    },
-    "WEAK_RANDOM": {
-        "algorithm-type": "rng",
-        "primitive": "prng",
-        "quantum_safe": False,
-        "nist_status": "non-compliant",
-        "replacement": "NIST SP 800-90A DRBG — crypto.randomBytes() or os.urandom()",
-    },
-    "JWT_NONE_ALG": {
-        "algorithm-type": "signature",
-        "primitive": "jwt-none",
-        "quantum_safe": False,
-        "nist_status": "broken",
-        "replacement": "ML-DSA (CRYSTALS-Dilithium) — NIST FIPS 204",
-    },
-    "BLOWFISH": {
-        "algorithm-type": "block-cipher",
-        "primitive": "blowfish",
-        "quantum_safe": False,
-        "nist_status": "deprecated",
-        "replacement": "AES-256-GCM — NIST SP 800-38D",
-    },
-    "MD4": {
-        "algorithm-type": "hash",
-        "primitive": "md4",
-        "quantum_safe": False,
-        "nist_status": "broken",
-        "replacement": "SHA-3-256 — NIST FIPS 202",
-    },
-    # JS AST scanner rule IDs
-    "JS-RAND-001": {
-        "algorithm-type": "rng",
-        "primitive": "math-random",
-        "quantum_safe": False,
-        "nist_status": "non-compliant",
-        "replacement": "crypto.getRandomValues() — NIST SP 800-90A",
-    },
-    "JS-RSA-001": {
-        "algorithm-type": "asymmetric-encryption",
-        "primitive": "rsa-oaep",
-        "quantum_safe": False,
-        "nist_status": "deprecated-by-2030",
-        "replacement": "ML-KEM (CRYSTALS-Kyber) — NIST FIPS 203",
-    },
-    "JS-ECC-001": {
-        "algorithm-type": "key-agreement",
-        "primitive": "ecdh-ecdsa",
-        "quantum_safe": False,
-        "nist_status": "deprecated-by-2030",
-        "replacement": "ML-KEM / ML-DSA — NIST FIPS 203/204",
-    },
-    "JS-MD5-001": {
-        "algorithm-type": "hash",
-        "primitive": "md5",
-        "quantum_safe": False,
-        "nist_status": "broken",
-        "replacement": "SHA-3-256 — NIST FIPS 202",
-    },
-    "JS-SHA1-001": {
-        "algorithm-type": "hash",
-        "primitive": "sha1",
-        "quantum_safe": False,
-        "nist_status": "deprecated",
-        "replacement": "SHA-3-256 — NIST FIPS 202",
-    },
-    "JS-DES-001": {
-        "algorithm-type": "block-cipher",
-        "primitive": "des",
-        "quantum_safe": False,
-        "nist_status": "broken",
-        "replacement": "AES-256-GCM — NIST SP 800-38D",
-    },
-    "JS-AES-001": {
-        "algorithm-type": "block-cipher",
-        "primitive": "aes-128",
-        "quantum_safe": False,
-        "nist_status": "insufficient",
-        "replacement": "AES-256-GCM — NIST SP 800-38D",
-    },
-    "JS-HARDKEY-001": {
-        "algorithm-type": "secret-management",
-        "primitive": "hardcoded-key",
-        "quantum_safe": False,
-        "nist_status": "non-compliant",
-        "replacement": "Use environment variables or secrets manager",
-    },
-    "JS-NODE-001": {
-        "algorithm-type": "block-cipher",
-        "primitive": "deprecated-api",
-        "quantum_safe": False,
-        "nist_status": "deprecated",
-        "replacement": "crypto.createCipheriv() with AES-256-GCM",
-    },
-    "JS-RC4-001": {
-        "algorithm-type": "stream-cipher",
-        "primitive": "rc4",
-        "quantum_safe": False,
-        "nist_status": "broken",
-        "replacement": "AES-256-GCM or ChaCha20-Poly1305",
-    },
-    "JS-JWT-001": {
-        "algorithm-type": "signature",
-        "primitive": "jwt-none",
-        "quantum_safe": False,
-        "nist_status": "broken",
-        "replacement": "ML-DSA (CRYSTALS-Dilithium) — NIST FIPS 204",
-    },
-    "JS-JWT-002": {
-        "algorithm-type": "signature",
-        "primitive": "hmac-sha256",
-        "quantum_safe": False,
-        "nist_status": "acceptable",
-        "replacement": "ML-DSA asymmetric signing — NIST FIPS 204",
-    },
-    "JS-WEBCRYPTO-001": {
-        "algorithm-type": "key-management",
-        "primitive": "extractable-key",
-        "quantum_safe": False,
-        "nist_status": "non-compliant",
-        "replacement": "Set extractable: false",
-    },
-    "JS-EVAL-001": {
-        "algorithm-type": "code-injection",
-        "primitive": "eval",
-        "quantum_safe": False,
-        "nist_status": "non-compliant",
-        "replacement": "Remove eval(); use JSON.parse()",
-    },
+# vulnerability -> (name, primitive, functions, NIST quantum security category, status, replacement)
+_AFTER_2030 = "deprecated after 2030, disallowed after 2035 (NIST IR 8547)"
+ALGORITHMS = {
+    "RSA":           ("RSA", "pke", ["keygen", "encrypt", "sign"], 0, _AFTER_2030, "ML-KEM (FIPS 203) / ML-DSA (FIPS 204)"),
+    "WEAK_KEY_SIZE": ("RSA (short key)", "pke", ["keygen"], 0, "disallowed", "ML-KEM (FIPS 203) / ML-DSA (FIPS 204)"),
+    "ECC":           ("ECDSA/ECDH", "signature", ["keygen", "sign", "other"], 0, _AFTER_2030, "ML-DSA (FIPS 204) / ML-KEM (FIPS 203)"),
+    "ECC_MODERN":    ("Curve25519/Curve448", "key-agree", ["keygen", "sign", "other"], 0, _AFTER_2030, "Hybrid X25519MLKEM768 / ML-DSA (FIPS 204)"),
+    "DH":            ("Diffie-Hellman", "key-agree", ["keygen", "other"], 0, _AFTER_2030, "ML-KEM (FIPS 203)"),
+    "DSA":           ("DSA", "signature", ["keygen", "sign"], 0, "legacy verification only (FIPS 186-5)", "ML-DSA (FIPS 204)"),
+    "SHA256_SIGNED": ("SHA-256 with classical signature", "signature", ["sign"], 0, _AFTER_2030, "ML-DSA (FIPS 204)"),
+    "MD5":           ("MD5", "hash", ["digest"], 0, "broken", "SHA-256 or SHA3-256"),
+    "MD4":           ("MD4", "hash", ["digest"], 0, "broken", "SHA-256 or SHA3-256"),
+    "SHA1":          ("SHA-1", "hash", ["digest"], 0, "disallowed after 2030", "SHA-256 or SHA3-256"),
+    "RC4":           ("RC4", "stream-cipher", ["encrypt", "decrypt"], 0, "broken", "AES-256-GCM"),
+    "DES":           ("DES/3DES", "block-cipher", ["encrypt", "decrypt"], 0, "disallowed", "AES-256-GCM"),
+    "BLOWFISH":      ("Blowfish", "block-cipher", ["encrypt", "decrypt"], 0, "not approved", "AES-256-GCM"),
+    "ECB_MODE":      ("Block cipher in ECB mode", "block-cipher", ["encrypt", "decrypt"], 0, "unsafe mode", "AES-256-GCM"),
 }
+_PQC = {"ML-KEM": ("kem", ["keygen", "encapsulate", "decapsulate"]),
+        "ML-DSA": ("signature", ["keygen", "sign", "verify"]),
+        "SLH-DSA": ("signature", ["keygen", "sign", "verify"])}
 
 
-def _get_algo_meta(finding: dict) -> dict:
-    """Match a finding to its algorithm metadata."""
-    # Try rule_id first (JS scanner findings)
-    rule_id = finding.get("rule_id", "")
-    if rule_id and rule_id in ALGO_META:
-        return ALGO_META[rule_id]
+def _prop(name: str, value: Any) -> Dict[str, str]:
+    return {"name": name, "value": str(value)}
 
-    # Try vulnerability name prefix (Python scanner findings)
-    vuln = finding.get("vulnerability", "")
-    for key in ALGO_META:
-        if vuln.startswith(key):
-            return ALGO_META[key]
 
-    # Generic fallback
+def _algorithm(ref: str, name: str, primitive: str, functions: List[str], level: int,
+               places: List[tuple], properties: List[dict], parameter_set: Optional[str] = None) -> Dict[str, Any]:
+    details = {"primitive": primitive, "cryptoFunctions": functions, "nistQuantumSecurityLevel": level}
+    if parameter_set:
+        details["parameterSetIdentifier"] = parameter_set
     return {
-        "algorithm-type": "unknown",
-        "primitive": vuln.lower().replace(" ", "-"),
-        "quantum_safe": False,
-        "nist_status": "unknown",
-        "replacement": finding.get("replacement", "See NIST PQC recommendations"),
+        "type": "cryptographic-asset", "bom-ref": ref, "name": name,
+        "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": details},
+        "evidence": {"occurrences": [{"location": file, "line": line} for file, line in sorted(set(places))]},
+        "properties": properties,
     }
 
 
-def _severity_to_cbom(severity: str) -> str:
-    return {
-        "CRITICAL": "critical",
-        "HIGH": "high",
-        "MEDIUM": "medium",
-        "LOW": "low",
-    }.get(severity, "medium")
+def generate_cbom(findings: list, repo: str = "", score: int = 0, readiness: Optional[dict] = None) -> dict:
+    """Build the CBOM from scan_directory() findings and assess_pqc_readiness() output."""
+    app_ref = "scanned-application"
+    grouped: Dict[str, list] = {}
+    for finding in findings:
+        grouped.setdefault(finding.get("vulnerability", ""), []).append(finding)
 
-
-def generate_cbom(findings: list, repo: str = "", score: int = 0) -> dict:
-    """
-    Generate a CycloneDX 1.4 CBOM (Cryptography Bill of Materials).
-
-    Args:
-        findings: list of finding dicts from scan_directory()
-        repo: repository name (e.g. "owner/repo")
-        score: quantum readiness score 0-100
-
-    Returns:
-        CycloneDX 1.4 compliant dict
-    """
-    now = datetime.utcnow().isoformat() + "Z"
-    serial = f"urn:uuid:{uuid.uuid4()}"
-
-    # ── Deduplicate by primitive + file ──────────────────────
-    seen_components = {}
-    for f in findings:
-        meta = _get_algo_meta(f)
-        primitive = meta["primitive"]
-        file_path = f.get("file", "unknown")
-        key = f"{primitive}:{file_path}"
-
-        if key not in seen_components:
-            seen_components[key] = {
-                "finding": f,
-                "meta": meta,
-                "occurrences": 1,
-                "lines": [f.get("line", 0)],
-            }
+    components, refs = [], {}
+    for vuln, items in sorted(grouped.items()):
+        places = [(f.get("file", "unknown"), int(f.get("line") or 0)) for f in items]
+        ref = f"crypto:{vuln.lower()}"
+        if vuln == "WEAK_TLS":
+            components.append({
+                "type": "cryptographic-asset", "bom-ref": ref, "name": "TLS (weak configuration)",
+                "cryptoProperties": {"assetType": "protocol", "protocolProperties": {"type": "tls"}},
+                "evidence": {"occurrences": [{"location": f, "line": n} for f, n in sorted(set(places))]},
+            })
+        elif vuln in ALGORITHMS:
+            name, primitive, functions, level, status, replacement = ALGORITHMS[vuln]
+            components.append(_algorithm(ref, name, primitive, functions, level, places, [
+                _prop("quantumguard:nist-status", status), _prop("quantumguard:replacement", replacement),
+                _prop("quantumguard:occurrences", len(items))]))
         else:
-            seen_components[key]["occurrences"] += 1
-            seen_components[key]["lines"].append(f.get("line", 0))
+            continue    # secrets, RNG and JWT checks are risks, not cryptographic assets
+        refs[vuln] = ref
 
-    # ── Build CycloneDX components ────────────────────────────
-    components = []
-    for key, data in seen_components.items():
-        f = data["finding"]
-        meta = data["meta"]
+    for family, details in ((readiness or {}).get("algorithms") or {}).items():
+        if not details["evidence"]:
+            continue
+        primitive, functions = _PQC[family]
+        places = [(e["file"], e["line"]) for e in details["evidence"]]
+        for params in details["parameter_sets"] or [{"name": family, "nist_category": None}]:
+            level = params["nist_category"]
+            component = _algorithm(f"crypto:{params['name'].lower()}", params["name"], primitive, functions,
+                                   level or 0, places, [_prop("quantumguard:nist-status", f"approved ({details['standard']})")],
+                                   params["name"].removeprefix(family).lstrip("-") or None)
+            if level is None:   # parameter set not visible in the code: do not guess a level
+                del component["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"]
+            components.append(component)
 
-        component = {
-            "type": "cryptographic-asset",
-            "bom-ref": f"crypto-{uuid.uuid4().hex[:8]}",
-            "name": meta["primitive"],
-            "cryptoProperties": {
-                "assetType": meta["algorithm-type"],
-                "algorithmProperties": {
-                    "primitive": meta["primitive"],
-                    "cryptoFunctions": [meta["algorithm-type"]],
-                    "nistQuantumSecurityLevel": 0 if not meta["quantum_safe"] else 3,
-                },
-                "quantumSafe": meta["quantum_safe"],
-                "nistStatus": meta["nist_status"],
-            },
-            "properties": [
-                {"name": "quantumguard:severity", "value": _severity_to_cbom(f.get("severity", "MEDIUM"))},
-                {"name": "quantumguard:confidence", "value": f.get("confidence", "MEDIUM").lower()},
-                {"name": "quantumguard:file", "value": f.get("file", "unknown")},
-                {"name": "quantumguard:lines", "value": ",".join(str(l) for l in data["lines"])},
-                {"name": "quantumguard:occurrences", "value": str(data["occurrences"])},
-                {"name": "quantumguard:replacement", "value": meta["replacement"]},
-                {"name": "quantumguard:risk", "value": f.get("risk_explanation", "")},
-                {"name": "quantumguard:scanner", "value": f.get("scanner", f.get("detection_method", "regex"))},
-                {"name": "nist:reference", "value": f.get("nist_ref", "NIST PQC Standards")},
-            ],
-        }
-        components.append(component)
+    vulnerabilities = [{
+        "bom-ref": f"finding-{index}", "id": f.get("vulnerability", "UNKNOWN"),
+        "source": {"name": "QuantumGuard", "url": "https://quantumguard.site"},
+        "ratings": [{"severity": f.get("severity", "MEDIUM").lower(), "method": "other"}],
+        "description": f.get("risk_explanation", ""),
+        "recommendation": f.get("recommended_fix") or f.get("replacement") or "",
+        "affects": [{"ref": refs.get(f.get("vulnerability"), app_ref)}],
+        "properties": [_prop("quantumguard:file", f.get("file", "unknown")), _prop("quantumguard:line", f.get("line", 0)),
+                       _prop("quantumguard:confidence", f.get("confidence", "MEDIUM").lower())],
+    } for index, f in enumerate(findings, 1) if f.get("confidence") != "LOW"]
 
-    # ── Build vulnerability list ──────────────────────────────
-    vulnerabilities = []
-    for f in findings:
-        if f.get("confidence", "MEDIUM") == "LOW":
-            continue  # skip low confidence from vuln list
-
-        meta = _get_algo_meta(f)
-        vuln_id = f.get("rule_id") or f.get("vulnerability", "UNKNOWN")
-
-        vulnerabilities.append({
-            "bom-ref": f"vuln-{uuid.uuid4().hex[:8]}",
-            "id": vuln_id,
-            "source": {
-                "name": "QuantumGuard",
-                "url": "https://quantumguard.site",
-            },
-            "ratings": [
-                {
-                    "severity": _severity_to_cbom(f.get("severity", "MEDIUM")),
-                    "method": "other",
-                }
-            ],
-            "description": f.get("risk_explanation", ""),
-            "recommendation": meta["replacement"],
-            "properties": [
-                {"name": "quantumguard:file", "value": f.get("file", "unknown")},
-                {"name": "quantumguard:line", "value": str(f.get("line", 0))},
-                {"name": "quantumguard:code", "value": f.get("code", "")[:200]},
-                {"name": "nist:status", "value": meta["nist_status"]},
-                {"name": "quantum:safe", "value": str(meta["quantum_safe"]).lower()},
-            ],
-        })
-
-    # ── Summary stats ─────────────────────────────────────────
-    total = len(findings)
-    critical = sum(1 for f in findings if f.get("severity") == "CRITICAL")
-    high = sum(1 for f in findings if f.get("severity") == "HIGH")
-    medium = sum(1 for f in findings if f.get("severity") == "MEDIUM")
-    quantum_unsafe = sum(1 for c in seen_components.values() if not c["meta"]["quantum_safe"])
-
-    # ── Assemble final CBOM ───────────────────────────────────
-    cbom = {
-        "bomFormat": "CycloneDX",
-        "specVersion": "1.4",
-        "serialNumber": serial,
-        "version": 1,
+    return {
+        "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+        "bomFormat": "CycloneDX", "specVersion": "1.6",
+        "serialNumber": f"urn:uuid:{uuid.uuid4()}", "version": 1,
         "metadata": {
-            "timestamp": now,
-            "tools": [
-                {
-                    "vendor": "Mangsri QuantumGuard LLC",
-                    "name": "QuantumGuard",
-                    "version": "2.1",
-                    "externalReferences": [
-                        {"type": "website", "url": "https://quantumguard.site"},
-                        {"type": "vcs", "url": "https://github.com/cybersupe/quantumguard"},
-                    ],
-                }
-            ],
-            "component": {
-                "type": "application",
-                "name": repo or "scanned-repository",
-                "bom-ref": f"app-{uuid.uuid4().hex[:8]}",
-            },
-            "properties": [
-                {"name": "quantumguard:score", "value": str(score)},
-                {"name": "quantumguard:total_findings", "value": str(total)},
-                {"name": "quantumguard:critical", "value": str(critical)},
-                {"name": "quantumguard:high", "value": str(high)},
-                {"name": "quantumguard:medium", "value": str(medium)},
-                {"name": "quantumguard:quantum_unsafe_components", "value": str(quantum_unsafe)},
-                {"name": "nist:standards", "value": "FIPS 203, FIPS 204, FIPS 205"},
-                {"name": "quantumguard:generated_at", "value": now},
-            ],
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "tools": {"components": [{"type": "application", "name": "QuantumGuard", "version": "3.0.0",
+                                      "supplier": {"name": "Mangsri QuantumGuard LLC"}}]},
+            "component": {"type": "application", "name": repo or "scanned-repository", "bom-ref": app_ref},
+            "properties": [_prop("quantumguard:score", score), _prop("quantumguard:total_findings", len(findings))],
         },
-        "components": components,
-        "vulnerabilities": vulnerabilities,
+        "components": components, "vulnerabilities": vulnerabilities,
     }
-
-    return cbom

@@ -21,12 +21,23 @@
 #   FIX-6  Added SEVERITY_SCORE at bottom (required by scan.py import).
 # ============================================================
 
+import re
+
+_STRING = re.compile(r"\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'|`(?:[^`\\\\]|\\\\.)*`")
+
+
+def mask_prose(line: str) -> str:
+    """Blank string literals that are sentences, so a message mentioning "RC4" is not a use
+    of RC4. Literals without spaces ('secp256k1', "RC4") are kept: they select algorithms."""
+    return _STRING.sub(lambda m: '""' if " " in m.group(0).strip("\"'` ") else m.group(0), line)
+
+
 VULNERABLE_PATTERNS = {
 
     # ── RSA ──────────────────────────────────────────────────
     "RSA": {
         "severity": "CRITICAL",
-        "replacement": "CRYSTALS-Kyber (ML-KEM FIPS 203)",
+        "replacement": "ML-KEM (FIPS 203)",
         "patterns": [
             # Python — PyCryptodome
             r"RSA\.generate\s*\(",
@@ -63,13 +74,10 @@ VULNERABLE_PATTERNS = {
     },
 
     # ── ECC ──────────────────────────────────────────────────
-    # FIX-1: Removed x25519 and curve25519.
-    # x25519 is used in hybrid PQC (X25519+ML-KEM) and is NOT the same as
-    # classical ECDSA/ECDH over NIST curves. Flagging it as CRITICAL is wrong.
-    # ECDSA and ECDH over NIST curves (P-256, P-384, P-521, secp256k1) ARE vulnerable.
+    # Classical ECDSA/ECDH curves. X25519/Ed25519 and relatives are ECC_MODERN below.
     "ECC": {
         "severity": "CRITICAL",
-        "replacement": "CRYSTALS-Dilithium (ML-DSA FIPS 204)",
+        "replacement": "ML-DSA (FIPS 204) for signatures, ML-KEM (FIPS 203) for key exchange",
         "patterns": [
             # Python — cryptography library
             r"from\s+cryptography\.hazmat\.primitives\.asymmetric\s+import\s+ec\b",
@@ -112,10 +120,30 @@ VULNERABLE_PATTERNS = {
         ],
     },
 
+    # ── Curve25519 / Curve448 family ─────────────────────────
+    # No classical weakness, but Shor's algorithm breaks every elliptic curve, and the
+    # final NIST IR 8547 (October 2026) gives them the same 2030/2035 dates as P-256.
+    # scan.py lowers confidence when the file also uses ML-KEM (hybrid key exchange).
+    "ECC_MODERN": {
+        "severity": "HIGH",
+        "replacement": "Hybrid X25519MLKEM768 for key exchange (ML-KEM, FIPS 203); ML-DSA (FIPS 204) for signatures",
+        "patterns": [
+            r"\b(?:X25519|X448|Ed25519|Ed448)(?:PrivateKey|PublicKey)\b",
+            r"nacl\.(?:public|signing)\b",
+            r"\bed25519\.(?:GenerateKey|Sign|Verify|NewKeyFromSeed)\s*\(",
+            r"\becdh\.X25519\s*\(",
+            r"\bcurve25519\.(?:X25519|ScalarMult|ScalarBaseMult)\s*\(",
+            r"\b(?:x25519_dalek|ed25519_dalek)\b",
+            r"KeyPairGenerator\.getInstance\s*\(\s*['\"](?:X25519|X448|XDH|Ed25519|Ed448|EdDSA)['\"]",
+            r"\bEVP_PKEY_(?:X25519|X448|ED25519|ED448)\b",
+            r"\bcrypto_(?:box|sign|kx|scalarmult)(?:_keypair|_seed_keypair|_detached|_base|_easy)?\s*\(",
+        ],
+    },
+
     # ── Diffie-Hellman ───────────────────────────────────────
     "DH": {
         "severity": "HIGH",
-        "replacement": "CRYSTALS-Kyber (ML-KEM FIPS 203)",
+        "replacement": "ML-KEM (FIPS 203)",
         "patterns": [
             r"\bDHE\b",
             r"DiffieHellman",
@@ -133,7 +161,7 @@ VULNERABLE_PATTERNS = {
     # ── DSA ──────────────────────────────────────────────────
     "DSA": {
         "severity": "HIGH",
-        "replacement": "CRYSTALS-Dilithium (ML-DSA FIPS 204)",
+        "replacement": "ML-DSA (FIPS 204) for signatures, ML-KEM (FIPS 203) for key exchange",
         "patterns": [
             r"from\s+Crypto\.PublicKey\s+import\s+DSA",
             r"from\s+cryptography\.hazmat\.primitives\.asymmetric\s+import\s+dsa\b",
@@ -200,7 +228,7 @@ VULNERABLE_PATTERNS = {
     # Only flag OpenSSL/Java OID-style references which are actual code.
     "SHA256_SIGNED": {
         "severity": "MEDIUM",
-        "replacement": "SHA-3-256 (SHA-2 is quantum-weakened for signatures)",
+        "replacement": "ML-DSA (FIPS 204). SHA-256 is fine; the RSA/ECDSA/DSA signature is what quantum computers break",
         "patterns": [
             r"sha256WithRSAEncryption",
             r"SHA256withRSA",
@@ -284,18 +312,19 @@ VULNERABLE_PATTERNS = {
             r"ProtocolVersion::TLSv1_1",
             r"SSL_OP_NO_TLSv1_2",
             r"rejectUnauthorized\s*:\s*false",
+            r"\b(?:requests|session|httpx|client)\.\w+\(.*verify\s*=\s*False",
         ],
     },
 
     # ── Weak key size ─────────────────────────────────────────
     "WEAK_KEY_SIZE": {
         "severity": "HIGH",
-        "replacement": "RSA-4096 minimum or migrate to PQC (ML-KEM FIPS 203)",
+        "replacement": "RSA-3072 or larger now, then ML-KEM (FIPS 203) / ML-DSA (FIPS 204)",
         "patterns": [
-            r"RSA\.generate\s*\(\s*(?:512|1024|2048)\s*\)",
-            r"generate_private_key\s*\([^)]*key_size\s*=\s*(?:512|1024|2048)\b",
-            r"rsa\.GenerateKey\s*\([^,]+,\s*(?:512|1024|2048)\s*\)",
-            r"RsaPrivateKey::new\s*\([^,]+,\s*(?:512|1024|2048)\s*\)",
+            r"RSA\.generate\s*\(\s*(?:512|768|1024)\s*\)",
+            r"generate_private_key\s*\([^)]*key_size\s*=\s*(?:512|768|1024)\b",
+            r"rsa\.GenerateKey\s*\([^,]+,\s*(?:512|768|1024)\s*\)",
+            r"RsaPrivateKey::new\s*\([^,]+,\s*(?:512|768|1024)\s*\)",
         ],
     },
 
@@ -353,7 +382,7 @@ VULNERABLE_PATTERNS = {
         "patterns": [
             r"algorithm\s*=\s*['\"]none['\"]",
             r"algorithms\s*=\s*\[['\"]none['\"]",
-            r"verify\s*=\s*False",
+            r"jwt\.decode\([^)]*verify\s*=\s*False",
             r"verify_signature.*False",
             r"options\s*=\s*\{[^}]*\"verify_signature\"\s*:\s*False",
         ],
@@ -393,7 +422,7 @@ VULNERABLE_PATTERNS = {
             r"rsa\.SignPKCS1v15\s*\(",
         ],
         "severity": "CRITICAL",
-        "replacement": "golang.org/x/crypto — CRYSTALS-Kyber (ML-KEM FIPS 203)",
+        "replacement": "crypto/mlkem (Go 1.24+) — ML-KEM (FIPS 203)",
     },
     "ECC_GO": {
         "patterns": [
@@ -402,7 +431,7 @@ VULNERABLE_PATTERNS = {
             r"ecdsa\.GenerateKey\s*\(",
         ],
         "severity": "CRITICAL",
-        "replacement": "CRYSTALS-Dilithium (ML-DSA FIPS 204)",
+        "replacement": "ML-DSA (FIPS 204) for signatures, ML-KEM (FIPS 203) for key exchange",
     },
     "MD5_GO": {
         "patterns": [r"md5\.New\s*\(\s*\)", r"\bmd5\.Sum\s*\("],
@@ -436,7 +465,7 @@ VULNERABLE_PATTERNS = {
             r"Pkcs1v15Encrypt",
         ],
         "severity": "CRITICAL",
-        "replacement": "pqcrypto-kyber crate — CRYSTALS-Kyber (ML-KEM FIPS 203)",
+        "replacement": "ml-kem crate — ML-KEM (FIPS 203)",
     },
     "MD5_RUST": {
         "patterns": [r"md5::compute\s*\(", r"\bMd5::new\s*\("],
@@ -462,7 +491,7 @@ VULNERABLE_PATTERNS = {
             r"ecdsa::SigningKey",
         ],
         "severity": "CRITICAL",
-        "replacement": "pqcrypto-dilithium — CRYSTALS-Dilithium (ML-DSA FIPS 204)",
+        "replacement": "ml-dsa crate — ML-DSA (FIPS 204)",
     },
 
     # ── C / C++ patterns ─────────────────────────────────────
@@ -475,7 +504,7 @@ VULNERABLE_PATTERNS = {
             r"EVP_PKEY_RSA\b",
         ],
         "severity": "CRITICAL",
-        "replacement": "liboqs — CRYSTALS-Kyber (ML-KEM FIPS 203)",
+        "replacement": "OpenSSL 3.5+ or liboqs — ML-KEM (FIPS 203)",
     },
     "ECC_C": {
         "patterns": [
@@ -485,7 +514,7 @@ VULNERABLE_PATTERNS = {
             r"EC_GROUP_new\s*\(",
         ],
         "severity": "CRITICAL",
-        "replacement": "liboqs — CRYSTALS-Dilithium (ML-DSA FIPS 204)",
+        "replacement": "OpenSSL 3.5+ or liboqs — ML-DSA (FIPS 204)",
     },
     "MD5_C": {
         "patterns": [

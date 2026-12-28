@@ -1,0 +1,13 @@
+.git
+.github
+.claude
+**/__pycache__
+**/node_modules
+venv
+.env*
+dashboard
+docs
+reports
+tests
+*.zip
+*.md

@@ -1,6 +1,11 @@
 venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 reports/
 .env
-*.json
+.env.*
+!.env.example
+.claude/
+*service-account*.json
+*adminsdk*.json
