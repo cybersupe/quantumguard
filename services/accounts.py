@@ -1,0 +1,339 @@
+"""E-mail verification, password reset, Google sign-in, two-step sign-in, and leaving."""
+
+import datetime
+import hashlib
+import secrets
+import uuid
+from typing import Optional
+
+import jwt
+from fastapi import BackgroundTasks, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+import api
+from api import app, audit, db_cursor, get_current_user, limiter
+from core import mailer, totp
+
+HOURS = {"verify": 48, "reset": 1}
+
+
+def need_db() -> None:
+    if api.db_pool is None:
+        raise HTTPException(status_code=503, detail="This needs a database, which is not connected.")
+
+
+def not_demo(user: dict) -> None:
+    if user.get("is_demo"):
+        raise HTTPException(status_code=403, detail="This is the shared demo account, so this setting cannot be changed.")
+
+
+def need_verified(user: dict) -> None:
+    """Only enforced once e-mail works, otherwise nobody could ever pass."""
+    if mailer.configured() and not user.get("email_verified_at"):
+        raise HTTPException(status_code=403, detail="Confirm your e-mail address first. We can send the link again from Settings.")
+
+
+def _digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _new_token(user_id: str, purpose: str) -> str:
+    token = secrets.token_urlsafe(32)
+    with db_cursor() as cur:
+        cur.execute("DELETE FROM email_tokens WHERE user_id = %s AND purpose = %s", (user_id, purpose))
+        cur.execute("INSERT INTO email_tokens (token_hash, user_id, purpose, expires_at) VALUES (%s, %s, %s, NOW() + make_interval(hours => %s))",
+                    (_digest(token), user_id, purpose, HOURS[purpose]))
+    return token
+
+
+def _use_token(cur, token: str, purpose: str) -> str:
+    cur.execute("""UPDATE email_tokens SET used_at = NOW()
+                   WHERE token_hash = %s AND purpose = %s AND used_at IS NULL AND expires_at > NOW() RETURNING user_id""",
+                (_digest(token), purpose))
+    row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=400, detail="This link has expired or was already used. Ask for a new one.")
+    return row["user_id"]
+
+
+# The token travels in the fragment (#), which browsers do not send to servers or in Referer headers.
+def send_verification(user: dict) -> bool:
+    if api.db_pool is None or not mailer.configured():
+        return False
+    link = f"{mailer.SITE}/verify-email#token={_new_token(user['id'], 'verify')}"
+    return mailer.send(user["email"], "Confirm your e-mail address",
+                       ["Confirm this address to join an organization and turn on monitoring.",
+                        "The link works for 48 hours. If you did not create an account, ignore this message."],
+                       ("Confirm address", link))
+
+
+def _send_reset(user: dict) -> None:
+    link = f"{mailer.SITE}/reset-password#token={_new_token(user['id'], 'reset')}"
+    mailer.send(user["email"], "Choose a new password",
+                ["Someone asked to reset the password for this address. The link works for one hour.",
+                 "If it was not you, ignore this message. Your password has not changed."], ("Choose a new password", link))
+
+
+class TokenBody(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+
+class ForgotBody(BaseModel):
+    email: str = Field(max_length=254)
+
+class ResetBody(TokenBody):
+    password: str = Field(min_length=8, max_length=128)
+
+class GoogleBody(BaseModel):
+    id_token: str = Field(max_length=8000)
+
+class CodeBody(BaseModel):
+    code: str = Field(min_length=6, max_length=20)
+
+class MfaLoginBody(CodeBody):
+    mfa_token: str = Field(max_length=2000)
+
+class PasswordBody(BaseModel):
+    password: str = Field("", max_length=128)
+
+class DeleteBody(PasswordBody):
+    confirm: str = Field(max_length=254)
+
+class ProfileBody(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    email_alerts: Optional[bool] = None
+
+
+@app.post("/auth/verify-email", tags=["Auth"])
+@limiter.limit("30/hour")
+def verify_email(request: Request, body: TokenBody):
+    need_db()
+    with db_cursor() as cur:
+        user_id = _use_token(cur, body.token, "verify")
+        cur.execute("UPDATE users SET email_verified_at = COALESCE(email_verified_at, NOW()) WHERE id = %s", (user_id,))
+    audit(request, "auth.email_verified", {"id": user_id})
+    return {"message": "Your e-mail address is confirmed."}
+
+
+@app.post("/auth/resend-verification", tags=["Auth"])
+@limiter.limit("5/hour")
+def resend_verification(request: Request, user: dict = Depends(get_current_user)):
+    need_db()
+    if user.get("email_verified_at"):
+        return {"message": "Your e-mail address is already confirmed."}
+    if not send_verification(user):
+        raise HTTPException(status_code=503, detail="We cannot send e-mail right now. Please try again later.")
+    return {"message": f"We sent a link to {user['email']}."}
+
+
+@app.post("/auth/forgot-password", tags=["Auth"])
+@limiter.limit("5/hour")
+def forgot_password(request: Request, body: ForgotBody, tasks: BackgroundTasks):
+    need_db()
+    if not mailer.configured():
+        raise HTTPException(status_code=503, detail="We cannot send e-mail yet, so passwords cannot be reset online. Write to support@quantumguard.site.")
+    user = api.db_get_user(body.email.lower().strip())
+    if user and not user.get("is_demo"):
+        tasks.add_task(_send_reset, user)      # after the answer, so timing reveals nothing
+    audit(request, "auth.reset_requested", user)
+    return {"message": "If that address has an account, we have sent it a link."}
+
+
+@app.post("/auth/reset-password", tags=["Auth"])
+@limiter.limit("10/hour")
+def reset_password(request: Request, body: ResetBody):
+    need_db()
+    with db_cursor() as cur:
+        user_id = _use_token(cur, body.token, "reset")
+        # Receiving the mail also proves the address. Every old session ends.
+        cur.execute("""UPDATE users SET hashed_password = %s, password_set = TRUE, token_version = token_version + 1,
+                              email_verified_at = COALESCE(email_verified_at, NOW()) WHERE id = %s""",
+                    (api.hash_password(body.password), user_id))
+    audit(request, "auth.password_reset", {"id": user_id})
+    return {"message": "Your password is changed. Sign in with the new one."}
+
+
+# ── Google ───────────────────────────────────────────────────
+
+@app.post("/auth/google", tags=["Auth"])
+@limiter.limit("30/hour")
+def google_sign_in(request: Request, body: GoogleBody):
+    """Exchange a Google (Firebase) ID token for a QuantumGuard session on the same account system."""
+    need_db()
+    if not api._firebase_auth:
+        raise HTTPException(status_code=503, detail="Google sign-in is not set up on this server.")
+    try:
+        claims = api.fb_auth.verify_id_token(body.id_token)
+    except Exception:
+        raise HTTPException(status_code=401, detail="Google sign-in failed. Please try again.")
+    email = (claims.get("email") or "").lower().strip()
+    if not email or not claims.get("email_verified"):
+        raise HTTPException(status_code=403, detail="Google has not confirmed this e-mail address.")
+    user = api.db_get_user(email)
+    if user is None:
+        user = {"id": str(uuid.uuid4()), "email": email, "name": (claims.get("name") or email.split("@")[0])[:100],
+                "hashed_password": api.hash_password(secrets.token_urlsafe(32)), "plan": "free", "scan_count": 0,
+                "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        try:
+            api.db_create_user(user)
+        except api.psycopg2.errors.UniqueViolation:
+            pass
+        with db_cursor() as cur:
+            cur.execute("UPDATE users SET password_set = FALSE, email_verified_at = NOW() WHERE email = %s AND email_verified_at IS NULL", (email,))
+        audit(request, "auth.register_google", user)
+    elif not user.get("email_verified_at"):
+        # Someone may have registered this address without owning it. Google proves who does,
+        # so the unproven password, its sessions and its two-step setup are thrown away.
+        with db_cursor() as cur:
+            cur.execute("""UPDATE users SET hashed_password = %s, password_set = FALSE, token_version = token_version + 1,
+                                  email_verified_at = NOW(), totp_secret = NULL, totp_enabled_at = NULL, recovery_hashes = '{}'
+                           WHERE id = %s""", (api.hash_password(secrets.token_urlsafe(32)), user["id"]))
+        audit(request, "auth.google_claimed_address", user)
+    return finish_login(request, api.db_get_user(email), "google")
+
+
+# ── Two-step sign-in ─────────────────────────────────────────
+
+def finish_login(request: Request, user: dict, how: str = "password") -> dict:
+    """A session, or a request for the second step."""
+    if user.get("totp_enabled_at"):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        ticket = jwt.encode({"sub": user["id"], "tv": user["token_version"], "aud": "quantumguard-mfa", "iss": api.JWT_ISSUER,
+                             "iat": now, "exp": now + datetime.timedelta(minutes=5)}, api.SECRET_KEY, algorithm=api.ALGORITHM)
+        return {"mfa_required": True, "mfa_token": ticket}
+    audit(request, "auth.login", user, target=how)
+    return api._session(user)
+
+
+def _check_code(user_id: str, code: str) -> None:
+    """Accept an authenticator or recovery code once. Five wrong answers lock the step for 15 minutes."""
+    code = code.replace(" ", "")
+    with db_cursor() as cur:
+        cur.execute("SELECT *, mfa_locked_until > NOW() AS locked FROM users WHERE id = %s FOR UPDATE", (user_id,))
+        user = cur.fetchone()
+        if user["locked"]:
+            raise HTTPException(status_code=429, detail="Too many wrong codes. Try again in 15 minutes.")
+        step = totp.matching_step(totp.unseal(user["totp_secret"]), code, user["totp_last_step"]) if code.isdigit() else None
+        digest = totp.recovery_hash(code)
+        if step is not None:
+            cur.execute("UPDATE users SET totp_last_step = %s, mfa_failures = 0 WHERE id = %s", (step, user_id))
+            return
+        if digest in user["recovery_hashes"]:
+            cur.execute("UPDATE users SET recovery_hashes = array_remove(recovery_hashes, %s), mfa_failures = 0 WHERE id = %s", (digest, user_id))
+            return
+        cur.execute("""UPDATE users SET mfa_failures = CASE WHEN mfa_failures >= 4 THEN 0 ELSE mfa_failures + 1 END,
+                              mfa_locked_until = CASE WHEN mfa_failures >= 4 THEN NOW() + INTERVAL '15 minutes' END WHERE id = %s""", (user_id,))
+    raise HTTPException(status_code=401, detail="That code is not right. Codes change every 30 seconds.")
+
+
+@app.post("/auth/mfa/login", tags=["Auth"])
+@limiter.limit("30/hour")
+def mfa_login(request: Request, body: MfaLoginBody):
+    need_db()
+    try:
+        claims = jwt.decode(body.mfa_token, api.SECRET_KEY, algorithms=[api.ALGORITHM], audience="quantumguard-mfa",
+                            issuer=api.JWT_ISSUER, options={"require": ["exp", "sub", "tv"]})
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="This sign-in took too long. Enter your password again.")
+    user = api.db_get_user_by_id(claims["sub"])
+    if not user or not user.get("totp_enabled_at") or user["token_version"] != claims["tv"]:
+        raise HTTPException(status_code=401, detail="This sign-in took too long. Enter your password again.")
+    try:
+        _check_code(user["id"], body.code)
+    except HTTPException:
+        audit(request, "auth.mfa", user, outcome="denied")
+        raise
+    audit(request, "auth.login", user, target="two-step")
+    return api._session(user)
+
+
+def _confirm_password(request: Request, user: dict, password: str) -> None:
+    if user.get("password_set") and not api.verify_password(password, user["hashed_password"]):
+        audit(request, "auth.password_check", user, outcome="denied")
+        raise HTTPException(status_code=403, detail="That password is not right.")
+
+
+@app.post("/auth/mfa/setup", tags=["Auth"])
+@limiter.limit("10/hour")
+def mfa_setup(request: Request, body: PasswordBody, user: dict = Depends(get_current_user)):
+    need_db(), not_demo(user), _confirm_password(request, user, body.password)
+    if user.get("totp_enabled_at"):
+        raise HTTPException(status_code=409, detail="Two-step sign-in is already on.")
+    secret = totp.new_secret()
+    with db_cursor() as cur:
+        cur.execute("UPDATE users SET totp_secret = %s, totp_last_step = 0 WHERE id = %s", (totp.seal(secret), user["id"]))
+    return {"secret": secret, "uri": totp.uri(secret, user["email"])}
+
+
+@app.post("/auth/mfa/enable", tags=["Auth"])
+@limiter.limit("20/hour")
+def mfa_enable(request: Request, body: CodeBody, user: dict = Depends(get_current_user)):
+    need_db(), not_demo(user)
+    if user.get("totp_enabled_at") or not user.get("totp_secret"):
+        raise HTTPException(status_code=409, detail="Start the setup again.")
+    _check_code(user["id"], body.code)
+    codes, hashes = totp.new_recovery_codes()
+    with db_cursor() as cur:
+        cur.execute("""UPDATE users SET totp_enabled_at = NOW(), recovery_hashes = %s, token_version = token_version + 1
+                       WHERE id = %s RETURNING *""", (hashes, user["id"]))
+        user = dict(cur.fetchone())
+    audit(request, "auth.mfa_on", user)
+    return {"recovery_codes": codes, "session": api._session(user)}
+
+
+@app.post("/auth/mfa/disable", tags=["Auth"])
+@limiter.limit("10/hour")
+def mfa_disable(request: Request, body: CodeBody, user: dict = Depends(get_current_user)):
+    need_db(), not_demo(user)
+    if not user.get("totp_enabled_at"):
+        raise HTTPException(status_code=409, detail="Two-step sign-in is already off.")
+    _check_code(user["id"], body.code)
+    with db_cursor() as cur:
+        cur.execute("UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL, recovery_hashes = '{}' WHERE id = %s", (user["id"],))
+    audit(request, "auth.mfa_off", user)
+    return {"message": "Two-step sign-in is off."}
+
+
+# ── Profile and leaving ──────────────────────────────────────
+
+@app.patch("/auth/profile", tags=["Auth"])
+@limiter.limit("30/hour")
+def update_profile(request: Request, body: ProfileBody, user: dict = Depends(get_current_user)):
+    need_db(), not_demo(user)
+    with db_cursor() as cur:
+        cur.execute("UPDATE users SET name = COALESCE(%s, name), email_alerts = COALESCE(%s, email_alerts) WHERE id = %s",
+                    (body.name.strip() if body.name else None, body.email_alerts, user["id"]))
+    return {"message": "Saved."}
+
+
+@app.get("/auth/export", tags=["Auth"])
+@limiter.limit("5/hour")
+def export_my_data(request: Request, user: dict = Depends(get_current_user)):
+    need_db(), not_demo(user)
+    with db_cursor() as cur:
+        cur.execute("SELECT id, email, name, plan, created_at, email_verified_at, email_alerts FROM users WHERE id = %s", (user["id"],))
+        profile = dict(cur.fetchone())
+        cur.execute("SELECT target, scan_type, score, findings, created_at, report FROM scan_history WHERE user_id = %s ORDER BY created_at", (user["id"],))
+        scans = [dict(r) for r in cur.fetchall()]
+        cur.execute("SELECT at, action, outcome, ip FROM audit_log WHERE actor_id = %s ORDER BY id DESC LIMIT 5000", (user["id"],))
+        events = [dict(r) for r in cur.fetchall()]
+    audit(request, "auth.export", user)
+    return {"profile": profile, "scans": scans, "security_events": events}
+
+
+@app.post("/auth/delete-account", tags=["Auth"])
+@limiter.limit("5/hour")
+def delete_account(request: Request, body: DeleteBody, user: dict = Depends(get_current_user)):
+    """Delete the account, its scans, and any organization where it is the only member."""
+    need_db(), not_demo(user), _confirm_password(request, user, body.password)
+    if body.confirm.lower().strip() != user["email"]:
+        raise HTTPException(status_code=400, detail="Type your e-mail address exactly to confirm.")
+    if user.get("plan") == "pro":
+        raise HTTPException(status_code=409, detail="Cancel your paid plan first, so you are not charged again.")
+    with db_cursor() as cur:
+        cur.execute("""SELECT o.id FROM organizations o JOIN org_members m ON m.org_id = o.id AND m.user_id <> %s
+                       WHERE o.owner_id = %s LIMIT 1""", (user["id"], user["id"]))
+        if cur.fetchone():
+            raise HTTPException(status_code=409, detail="Your organization has other members. Remove them or transfer it first.")
+        cur.execute("DELETE FROM users WHERE id = %s", (user["id"],))
+    audit(request, "auth.delete_account", user)
+    return {"message": "Your account is deleted."}

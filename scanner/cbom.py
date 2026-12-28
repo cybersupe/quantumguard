@@ -49,7 +49,8 @@ def _algorithm(ref: str, name: str, primitive: str, functions: List[str], level:
     }
 
 
-def generate_cbom(findings: list, repo: str = "", score: int = 0, readiness: Optional[dict] = None) -> dict:
+def generate_cbom(findings: list, repo: str = "", score: int = 0, readiness: Optional[dict] = None,
+                  accepted: Optional[list] = None) -> dict:
     """Build the CBOM from scan_directory() findings and assess_pqc_readiness() output."""
     app_ref = "scanned-application"
     grouped: Dict[str, list] = {}
@@ -89,6 +90,22 @@ def generate_cbom(findings: list, repo: str = "", score: int = 0, readiness: Opt
                 del component["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"]
             components.append(component)
 
+    from scanner.inventory import ACCEPTED
+    for entry in accepted or []:
+        primitive, functions = ACCEPTED[entry["name"]][:2]
+        places = [(p["file"], p["line"]) for p in entry["places"]]
+        ref = f"crypto:{entry['name'].lower().replace(' ', '-')}"
+        if primitive == "protocol":
+            components.append({
+                "type": "cryptographic-asset", "bom-ref": ref, "name": entry["name"],
+                "cryptoProperties": {"assetType": "protocol", "protocolProperties": {"type": "tls", "version": "1.3"}},
+                "evidence": {"occurrences": [{"location": f, "line": n} for f, n in sorted(set(places))]}})
+            continue
+        component = _algorithm(ref, entry["name"], primitive, functions, 0, places,
+                               [_prop("quantumguard:standard", entry["standard"] or "none"), _prop("quantumguard:occurrences", entry["count"])])
+        del component["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"]   # key size not visible
+        components.append(component)
+
     vulnerabilities = [{
         "bom-ref": f"finding-{index}", "id": f.get("vulnerability", "UNKNOWN"),
         "source": {"name": "QuantumGuard", "url": "https://quantumguard.site"},
@@ -106,7 +123,7 @@ def generate_cbom(findings: list, repo: str = "", score: int = 0, readiness: Opt
         "serialNumber": f"urn:uuid:{uuid.uuid4()}", "version": 1,
         "metadata": {
             "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "tools": {"components": [{"type": "application", "name": "QuantumGuard", "version": "3.0.0",
+            "tools": {"components": [{"type": "application", "name": "QuantumGuard", "version": "4.0.0",
                                       "supplier": {"name": "Mangsri QuantumGuard LLC"}}]},
             "component": {"type": "application", "name": repo or "scanned-repository", "bom-ref": app_ref},
             "properties": [_prop("quantumguard:score", score), _prop("quantumguard:total_findings", len(findings))],

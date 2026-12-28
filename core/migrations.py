@@ -1,0 +1,106 @@
+"""Versioned schema changes. Add to the end; never edit one that has shipped."""
+
+MIGRATIONS = [
+    ("2026-12-28-platform", """
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMPTZ;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS password_set BOOLEAN NOT NULL DEFAULT TRUE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS email_alerts BOOLEAN NOT NULL DEFAULT TRUE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled_at TIMESTAMPTZ;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_hashes TEXT[] NOT NULL DEFAULT '{}';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_failures INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_locked_until TIMESTAMPTZ;
+
+        CREATE TABLE email_tokens (
+            token_hash TEXT PRIMARY KEY,
+            user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            purpose    TEXT NOT NULL CHECK (purpose IN ('verify', 'reset')),
+            expires_at TIMESTAMPTZ NOT NULL,
+            used_at    TIMESTAMPTZ
+        );
+        CREATE INDEX idx_email_tokens_user ON email_tokens (user_id, purpose);
+
+        CREATE TABLE assets (
+            id           TEXT PRIMARY KEY,
+            org_id       TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            kind         TEXT NOT NULL CHECK (kind IN ('domain', 'repository')),
+            target       TEXT NOT NULL,
+            name         TEXT NOT NULL,
+            importance   TEXT NOT NULL DEFAULT 'normal' CHECK (importance IN ('low', 'normal', 'high')),
+            verify_token TEXT NOT NULL,
+            verified_at  TIMESTAMPTZ,
+            schedule     TEXT NOT NULL DEFAULT 'off' CHECK (schedule IN ('off', 'daily', 'weekly')),
+            next_run_at  TIMESTAMPTZ,
+            last_error   TEXT,
+            created_by   TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (org_id, kind, target)
+        );
+        CREATE INDEX idx_assets_due ON assets (next_run_at) WHERE schedule <> 'off';
+
+        ALTER TABLE scan_history ADD COLUMN IF NOT EXISTS target_key TEXT;
+        ALTER TABLE scan_history ADD COLUMN IF NOT EXISTS asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL;
+        ALTER TABLE scan_history ADD COLUMN IF NOT EXISTS report JSONB;
+        UPDATE scan_history SET target_key = scan_type || ':' || lower(target) WHERE target_key IS NULL;
+        CREATE INDEX idx_scan_history_key ON scan_history (org_id, target_key, created_at DESC);
+
+        CREATE TABLE plan_tasks (
+            id         TEXT PRIMARY KEY,
+            org_id     TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            target_key TEXT NOT NULL,
+            target     TEXT NOT NULL,
+            algorithm  TEXT NOT NULL,
+            status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'done', 'accepted')),
+            owner_id   TEXT REFERENCES users(id) ON DELETE SET NULL,
+            due_on     DATE,
+            note       TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (org_id, target_key, algorithm)
+        );
+
+        CREATE TABLE notifications (
+            id         BIGSERIAL PRIMARY KEY,
+            org_id     TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            kind       TEXT NOT NULL,
+            title      TEXT NOT NULL,
+            body       TEXT NOT NULL DEFAULT '',
+            link       TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX idx_notifications_org ON notifications (org_id, id DESC);
+        CREATE TABLE notification_reads (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            last_id BIGINT NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE leads (
+            id         TEXT PRIMARY KEY,
+            topic      TEXT NOT NULL CHECK (topic IN ('demo', 'sales', 'support', 'academy')),
+            name       TEXT NOT NULL,
+            email      TEXT NOT NULL,
+            company    TEXT NOT NULL DEFAULT '',
+            message    TEXT NOT NULL DEFAULT '',
+            status     TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'contacted', 'closed')),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+    """),
+]
+
+
+def migrate(conn) -> list[str]:
+    """Apply what is missing, each in the caller's transaction. Safe with several servers starting."""
+    applied = []
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(727274)")
+        cur.execute("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
+        cur.execute("SELECT name FROM schema_migrations")
+        done = {row[0] for row in cur.fetchall()}
+        for name, sql in MIGRATIONS:
+            if name not in done:
+                cur.execute(sql)
+                cur.execute("INSERT INTO schema_migrations (name) VALUES (%s)", (name,))
+                applied.append(name)
+    return applied
