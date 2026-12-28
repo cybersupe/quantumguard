@@ -165,25 +165,6 @@ def test_totp_matches_the_rfc_vector():
 
 # ── Google ───────────────────────────────────────────────────
 
-@pytest.fixture
-def google(client, monkeypatch):
-    claims = {}
-
-    class Fake:
-        @staticmethod
-        def verify_id_token(token):
-            if token != "good":
-                raise ValueError
-            return claims
-    monkeypatch.setattr(api, "_firebase_auth", True)
-    monkeypatch.setattr(api, "fb_auth", Fake)
-
-    def sign_in(email, verified=True, token="good"):
-        claims.update(uid="g1", email=email, email_verified=verified, name="G User")
-        return client.post("/auth/google", json={"id_token": token})
-    return sign_in
-
-
 def test_google_account_joins_the_same_system(client, google):
     email = f"g-{uuid.uuid4().hex[:8]}@example.com"
     assert google(email, token="bad").status_code == 401 and google(email, verified=False).status_code == 403
@@ -439,7 +420,7 @@ def test_demo_is_real_output_and_read_only(client):
 
 
 def test_every_new_endpoint_refuses_strangers(client):
-    open_paths = {"/auth/verify-email", "/auth/forgot-password", "/auth/reset-password", "/auth/google", "/auth/mfa/login", "/contact", "/demo/session", "/internal/monitor"}
+    open_paths = {"/auth/verify-email", "/auth/forgot-password", "/auth/reset-password", "/auth/google", "/auth/google/link", "/auth/mfa/login", "/contact", "/demo/session", "/internal/monitor"}
     checked = 0
     for route in api.app.routes:
         module = getattr(getattr(route, "endpoint", None), "__module__", "")

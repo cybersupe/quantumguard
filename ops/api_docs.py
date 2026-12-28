@@ -7,7 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
 SAY = {
-    "/auth/register": "Create an account", "/auth/login": "Sign in with a password", "/auth/me": "Who is signed in", "/auth/refresh": "Get a fresh token",
+    "/auth/register": "Create an account", "/auth/login": "Sign in with a password", "/auth/me": "Who is signed in", "/auth/logout": "End this session", "/auth/logout-all": "End every session", "/auth/sessions": "Signed-in devices", "/auth/sessions/{session_id}": "Sign one device out",
+    "/auth/reauth": "Confirm who you are before a sensitive step", "/auth/google/link": "Link Google to an account that has a password", "/auth/google/unlink": "Remove the Google link",
     "/auth/change-password": "Change the password and end other sessions", "/auth/history": "Own scan scores", "/org/create": "Create an organization",
     "/org/invitations/{invitation_id}/{decision}": "Answer an invitation: `accept` or `decline`", "/org/me": "Organization and members", "/org/scans": "Scans of the organization",
     "PATCH /org/member/{email}": "Change a role", "GET /org/api-keys": "List API keys", "POST /org/api-keys": "Create an API key, shown once", "/org/api-keys/{key_id}": "Revoke an API key",
@@ -51,11 +52,12 @@ def access(dependant) -> str:
         return "Organization permission `" + "`, `".join(sorted(set(perms))) + "`"
     if "get_current_user" in names:
         return "Signed in"
-    return "Signed in with password or Google" if "get_account" in names else "Anyone. Token or `X-API-Key` raises the limit" if "get_optional_identity" in names else "Anyone"
+    return "Anyone. Token or `X-API-Key` raises the limit" if "get_optional_identity" in names else "Anyone"
 
 
 def build() -> str:
     os.environ.setdefault("JWT_SECRET_KEY", "x" * 40)
+    os.environ.setdefault("ENVIRONMENT", "development")
     sys.path.insert(0, str(ROOT))
     import api
     out = ["# API", "", "Base address: `https://quantumguard-api.onrender.com`. Written by `ops/api_docs.py` from the code; do not edit by hand.", "",

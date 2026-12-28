@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 import api
 from api import app, audit, db_cursor, get_current_user, limiter, require
-from core import mailer
+from core import mailer, sessions
 from core.rbac import Perm
 from services.accounts import need_db, not_demo
 from services.store import code_report, dumps, target_key
@@ -106,7 +106,7 @@ def rename_org(request: Request, body: OrgName, ctx: dict = Depends(require(Perm
 def transfer_org(request: Request, body: NewOwner, ctx: dict = Depends(require(Perm.ADMIN_MANAGE))):
     """Hand the organization to another member. The previous owner stays as an admin."""
     org, user = ctx["org"], ctx["user"]
-    not_demo(user)
+    not_demo(user), sessions.need_fresh(user)
     with db_cursor() as cur:
         cur.execute("SELECT owner_id FROM organizations WHERE id = %s FOR UPDATE", (org["id"],))
         member = api._find_member(cur, org["id"], body.email)
@@ -174,4 +174,4 @@ def seed_demo() -> str:
 def demo_session(request: Request):
     if api.db_pool is None or os.getenv("DEMO_ENABLED", "true") != "true":
         raise HTTPException(status_code=503, detail="The demo is not available right now.")
-    return api._session(api.db_get_user_by_id(seed_demo()))
+    return api._session(request, api.db_get_user_by_id(seed_demo()), "demo")

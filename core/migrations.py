@@ -108,6 +108,43 @@ MIGRATIONS = [
 
         DELETE FROM scan_history s WHERE s.org_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = s.org_id);
     """),
+    ("2026-12-28-sessions", """
+        CREATE TABLE sessions (
+            id           TEXT PRIMARY KEY,
+            user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            how          TEXT NOT NULL CHECK (how IN ('password', 'google', 'demo')),
+            created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            auth_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            expires_at   TIMESTAMPTZ NOT NULL,
+            ended_at     TIMESTAMPTZ,
+            ip           TEXT,
+            device       TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX idx_sessions_user ON sessions (user_id, created_at DESC);
+
+        -- Which Google account may open which QuantumGuard account. The subject never changes; an address can.
+        CREATE TABLE identities (
+            provider   TEXT NOT NULL CHECK (provider IN ('google')),
+            subject    TEXT NOT NULL,
+            user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (provider, subject),
+            UNIQUE (user_id, provider)
+        );
+
+        CREATE TABLE auth_failures (
+            key      TEXT PRIMARY KEY,
+            failures INTEGER NOT NULL DEFAULT 1,
+            since    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+    """),
+    ("2026-12-28-environment", """
+        CREATE TABLE deployment (
+            only_row    BOOLEAN PRIMARY KEY CHECK (only_row),
+            environment TEXT NOT NULL CHECK (environment IN ('production', 'staging', 'development', 'test'))
+        );
+    """),
 ]
 
 

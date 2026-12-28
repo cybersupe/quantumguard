@@ -120,6 +120,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres@127.0.0.1:5432/e2e
           CORS_ORIGINS: http://127.0.0.1:3999
+          VITE_API_URL: http://127.0.0.1:8099
           ENVIRONMENT: test
           AXE: /tmp/axe/node_modules/axe-core/axe.min.js
         run: |
@@ -141,7 +142,7 @@ jobs:
         run: |
           docker build -t quantumguard:ci .
           docker run -d --name qg --read-only --tmpfs /tmp --cap-drop ALL -p 8000:8000 \
-            -e JWT_SECRET_KEY="$(openssl rand -hex 32)" quantumguard:ci
+            -e ENVIRONMENT=development -e JWT_SECRET_KEY="$(openssl rand -hex 32)" quantumguard:ci
           for i in $(seq 20); do curl -fsS http://127.0.0.1:8000/health && exit 0; sleep 1; done
           docker logs qg; exit 1
 

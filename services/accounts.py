@@ -3,6 +3,7 @@
 import datetime
 import hashlib
 import secrets
+import time
 import uuid
 from typing import Optional
 
@@ -12,7 +13,7 @@ from pydantic import BaseModel, Field
 
 import api
 from api import app, audit, db_cursor, get_current_user, limiter
-from core import mailer, totp
+from core import mailer, sessions, tokens, totp
 from core.migrations import LOCKED_HASH
 
 HOURS = {"verify": 48, "reset": 1}
@@ -48,6 +49,14 @@ def set_password(cur, user_id: str, new_hash: str) -> None:
 def drop_two_step(cur, user_id: str) -> None:
     cur.execute("""UPDATE users SET hashed_password = COALESCE(mfa_password_hash, hashed_password), mfa_password_hash = NULL,
                           totp_secret = NULL, totp_enabled_at = NULL, recovery_hashes = '{}' WHERE id = %s""", (user_id,))
+
+
+def google_linked(user_id: str) -> bool:
+    if api.db_pool is None:
+        return False
+    with db_cursor() as cur:
+        cur.execute("SELECT 1 FROM identities WHERE user_id = %s AND provider = 'google'", (user_id,))
+        return cur.fetchone() is not None
 
 
 def _digest(token: str) -> str:
@@ -115,6 +124,17 @@ class PasswordBody(BaseModel):
 class DeleteBody(PasswordBody):
     confirm: str = Field(max_length=254)
 
+class LinkBody(PasswordBody):
+    link_token: str = Field(max_length=2000)
+
+class MfaOffBody(CodeBody, PasswordBody):
+    pass
+
+class ReauthBody(BaseModel):
+    password: Optional[str] = Field(None, max_length=128)
+    id_token: Optional[str] = Field(None, max_length=8000)
+    code: Optional[str] = Field(None, max_length=20)
+
 class OldScan(BaseModel):
     target: str = Field(max_length=300)
     score: int = Field(ge=0, le=100)
@@ -179,6 +199,7 @@ def reset_password(request: Request, body: ResetBody):
         if cur.fetchone()["email_verified_at"] is None:
             drop_two_step(cur, user_id)      # set up by someone who had not proven the address
         set_password(cur, user_id, api.hash_password(body.password))
+        cur.execute("UPDATE sessions SET ended_at = NOW() WHERE user_id = %s AND ended_at IS NULL", (user_id,))
         cur.execute("""UPDATE users SET password_set = TRUE, token_version = token_version + 1,
                               email_verified_at = COALESCE(email_verified_at, NOW()) WHERE id = %s""", (user_id,))
     audit(request, "auth.password_reset", {"id": user_id})
@@ -187,41 +208,163 @@ def reset_password(request: Request, body: ResetBody):
 
 # ── Google ───────────────────────────────────────────────────
 
-@app.post("/auth/google", tags=["Auth"])
-@limiter.limit("30/hour")
-def google_sign_in(request: Request, body: GoogleBody):
-    """Exchange a Google (Firebase) ID token for a QuantumGuard session on the same account system."""
+def _google_claims(id_token: str) -> dict:
+    """Check a Google sign-in made in the last ten minutes. `subject` is Google's own, unchanging id."""
     need_db()
     if not api._firebase_auth:
         raise HTTPException(status_code=503, detail="Google sign-in is not set up on this server.")
     try:
-        claims = api.fb_auth.verify_id_token(body.id_token)
+        claims = api.fb_auth.verify_id_token(id_token, check_revoked=api._firebase_ready)
+        subject = claims["firebase"]["identities"]["google.com"][0]
+        if claims["firebase"]["sign_in_provider"] != "google.com" or time.time() - claims["auth_time"] > 600:
+            raise ValueError
     except Exception:
         raise HTTPException(status_code=401, detail="Google sign-in failed. Please try again.")
     email = (claims.get("email") or "").lower().strip()
     if not email or not claims.get("email_verified"):
         raise HTTPException(status_code=403, detail="Google has not confirmed this e-mail address.")
+    return {"subject": subject, "email": email, "name": claims.get("name")}
+
+
+def _link_google(cur, user_id: str, subject: str) -> None:
+    cur.execute("INSERT INTO identities (provider, subject, user_id) VALUES ('google', %s, %s) ON CONFLICT DO NOTHING", (subject, user_id))
+    if not cur.rowcount:
+        raise HTTPException(status_code=409, detail="This account is linked to a different Google account.")
+
+
+@app.post("/auth/google", tags=["Auth"])
+@limiter.limit("30/hour")
+def google_sign_in(request: Request, body: GoogleBody):
+    """Exchange a Google (Firebase) ID token for a session.
+
+    A Google account opens the QuantumGuard account it was linked to, whatever its address is today. An existing
+    account with a password is linked only after that password has been given once.
+    """
+    google = _google_claims(body.id_token)
+    with db_cursor() as cur:
+        cur.execute("SELECT user_id FROM identities WHERE provider = 'google' AND subject = %s", (google["subject"],))
+        linked = cur.fetchone()
+    if linked:
+        return finish_login(request, api.db_get_user_by_id(linked["user_id"]), "google")
+
+    email = google["email"]
     user = api.db_get_user(email)
     if user is None:
-        user = {"id": str(uuid.uuid4()), "email": email, "name": (claims.get("name") or email.split("@")[0])[:100],
+        user = {"id": str(uuid.uuid4()), "email": email, "name": (google["name"] or email.split("@")[0])[:100],
                 "hashed_password": api.hash_password(secrets.token_urlsafe(32)), "plan": "free", "scan_count": 0,
                 "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
         try:
             api.db_create_user(user)
         except api.psycopg2.errors.UniqueViolation:
-            pass
+            raise HTTPException(status_code=409, detail="Please try again.")
         with db_cursor() as cur:
-            cur.execute("UPDATE users SET password_set = FALSE, email_verified_at = NOW() WHERE email = %s AND email_verified_at IS NULL", (email,))
+            cur.execute("UPDATE users SET password_set = FALSE, email_verified_at = NOW() WHERE id = %s", (user["id"],))
+            _link_google(cur, user["id"], google["subject"])
         audit(request, "auth.register_google", user)
+    elif user.get("is_demo") or google_linked(user["id"]):
+        raise HTTPException(status_code=409, detail="This account is linked to a different Google account.")
     elif not user.get("email_verified_at"):
         # Someone may have registered this address without owning it. Google proves who does,
         # so the unproven password, its sessions and its two-step setup are thrown away.
         with db_cursor() as cur:
+            _link_google(cur, user["id"], google["subject"])
             drop_two_step(cur, user["id"])
             set_password(cur, user["id"], api.hash_password(secrets.token_urlsafe(32)))
+            cur.execute("UPDATE sessions SET ended_at = NOW() WHERE user_id = %s AND ended_at IS NULL", (user["id"],))
             cur.execute("UPDATE users SET password_set = FALSE, token_version = token_version + 1, email_verified_at = NOW() WHERE id = %s", (user["id"],))
         audit(request, "auth.google_claimed_address", user)
-    return finish_login(request, api.db_get_user(email), "google")
+    else:
+        # The same address is not enough: it may have moved to another person since. Ask for the password once.
+        ticket = tokens.sign({"sub": user["id"], "google": google["subject"], "tv": user["token_version"]}, "quantumguard-link", datetime.timedelta(minutes=10))
+        return {"link_required": True, "link_token": ticket, "email": email, "password_set": bool(user.get("password_set"))}
+    return finish_login(request, api.db_get_user_by_id(user["id"]), "google")
+
+
+@app.post("/auth/google/link", tags=["Auth"])
+@limiter.limit("20/hour")
+def link_google(request: Request, body: LinkBody):
+    """Second half of the first Google sign-in to an account that already has a password."""
+    need_db()
+    try:
+        claims = tokens.read(body.link_token, "quantumguard-link", ("google", "tv"))
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="This took too long. Start the Google sign-in again.")
+    user = api.db_get_user_by_id(claims["sub"])
+    if not user or user["token_version"] != claims["tv"]:
+        raise HTTPException(status_code=401, detail="This took too long. Start the Google sign-in again.")
+    _confirm_password(request, user, body.password)
+    with db_cursor() as cur:
+        _link_google(cur, user["id"], claims["google"])
+    audit(request, "auth.google_linked", user)
+    _tell(user, "Google sign-in was added to your account", "You can now sign in with Google. If this was not you, change your password and sign out everywhere in Settings.")
+    return finish_login(request, user, "google")
+
+
+@app.post("/auth/google/unlink", tags=["Auth"])
+@limiter.limit("10/hour")
+def unlink_google(request: Request, user: dict = Depends(get_current_user)):
+    """Stop a Google account from opening this one, and end the other sessions."""
+    need_db(), not_demo(user), sessions.need_fresh(user)
+    if not user.get("password_set"):
+        raise HTTPException(status_code=409, detail="Set a password first, or you could not sign in any more.")
+    with db_cursor() as cur:
+        cur.execute("DELETE FROM identities WHERE user_id = %s AND provider = 'google'", (user["id"],))
+        if not cur.rowcount:
+            raise HTTPException(status_code=409, detail="No Google account is linked.")
+    sessions.end(user["id"], keep=user["session"]["id"])
+    audit(request, "auth.google_unlinked", user)
+    return {"message": "Google can no longer open this account. Other devices are signed out."}
+
+
+def _tell(user: dict, subject: str, text: str) -> None:
+    if mailer.configured():
+        mailer.send(user["email"], subject, [text], ("Open settings", f"{mailer.SITE}/app/settings"))
+
+
+# ── Sessions ─────────────────────────────────────────────────
+
+@app.get("/auth/sessions", tags=["Auth"])
+def list_sessions(user: dict = Depends(get_current_user)):
+    need_db(), not_demo(user)
+    with db_cursor() as cur:
+        cur.execute("""SELECT id, how, created_at, last_seen_at, ip, device, id = %s AS current FROM sessions
+                       WHERE user_id = %s AND ended_at IS NULL AND expires_at > NOW() AND last_seen_at > NOW() - %s ORDER BY last_seen_at DESC LIMIT 50""",
+                    (user["session"]["id"], user["id"], sessions.IDLE))
+        return {"sessions": [dict(r) for r in cur.fetchall()]}
+
+
+@app.delete("/auth/sessions/{session_id}", tags=["Auth"])
+@limiter.limit("60/hour")
+def end_session(request: Request, session_id: str, user: dict = Depends(get_current_user)):
+    need_db(), not_demo(user)
+    if not sessions.end(user["id"], only=session_id):
+        raise HTTPException(status_code=404, detail="That session has already ended.")
+    audit(request, "auth.session_ended", user)
+    return {"message": "That device is signed out."}
+
+
+@app.post("/auth/reauth", tags=["Auth"])
+@limiter.limit("20/hour")
+def reauth(request: Request, body: ReauthBody, user: dict = Depends(get_current_user)):
+    """Prove again who is at the keyboard, before a sensitive step. Two-step accounts also need a code."""
+    need_db(), not_demo(user)
+    if body.id_token:
+        google = _google_claims(body.id_token)
+        with db_cursor() as cur:
+            cur.execute("SELECT 1 FROM identities WHERE provider = 'google' AND subject = %s AND user_id = %s", (google["subject"], user["id"]))
+            if not cur.fetchone():
+                raise HTTPException(status_code=403, detail="That is not the Google account linked here.")
+    elif user.get("password_set") and body.password:
+        _confirm_password(request, user, body.password)
+    else:
+        raise HTTPException(status_code=400, detail="Enter your password, or confirm with Google.")
+    if user.get("totp_enabled_at"):
+        if not body.code:
+            raise HTTPException(status_code=400, detail="Enter a code from your authenticator app as well.")
+        _check_code(user["id"], body.code)
+    sessions.confirmed(user["session"]["id"])
+    audit(request, "auth.reauth", user)
+    return {"message": "Thank you."}
 
 
 # ── Two-step sign-in ─────────────────────────────────────────
@@ -229,12 +372,10 @@ def google_sign_in(request: Request, body: GoogleBody):
 def finish_login(request: Request, user: dict, how: str = "password") -> dict:
     """A session, or a request for the second step."""
     if user.get("totp_enabled_at"):
-        now = datetime.datetime.now(datetime.timezone.utc)
-        ticket = jwt.encode({"sub": user["id"], "tv": user["token_version"], "aud": "quantumguard-mfa", "iss": api.JWT_ISSUER,
-                             "iat": now, "exp": now + datetime.timedelta(minutes=5)}, api.SECRET_KEY, algorithm=api.ALGORITHM)
+        ticket = tokens.sign({"sub": user["id"], "tv": user["token_version"], "how": how}, "quantumguard-mfa", datetime.timedelta(minutes=5))
         return {"mfa_required": True, "mfa_token": ticket}
     audit(request, "auth.login", user, target=how)
-    return api._session(user)
+    return api._session(request, user, how)
 
 
 def _check_code(user_id: str, code: str) -> None:
@@ -263,8 +404,7 @@ def _check_code(user_id: str, code: str) -> None:
 def mfa_login(request: Request, body: MfaLoginBody):
     need_db()
     try:
-        claims = jwt.decode(body.mfa_token, api.SECRET_KEY, algorithms=[api.ALGORITHM], audience="quantumguard-mfa",
-                            issuer=api.JWT_ISSUER, options={"require": ["exp", "sub", "tv"]})
+        claims = tokens.read(body.mfa_token, "quantumguard-mfa", ("tv", "how"))
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="This sign-in took too long. Enter your password again.")
     user = api.db_get_user_by_id(claims["sub"])
@@ -276,19 +416,30 @@ def mfa_login(request: Request, body: MfaLoginBody):
         audit(request, "auth.mfa", user, outcome="denied")
         raise
     audit(request, "auth.login", user, target="two-step")
-    return api._session(user)
+    return api._session(request, user, claims["how"])
 
 
 def _confirm_password(request: Request, user: dict, password: str) -> None:
+    sessions.refuse_guessing(user["email"], request)
     if user.get("password_set") and not api.verify_password(password, password_hash(user)):
+        sessions.count_failure(user["email"], request)
         audit(request, "auth.password_check", user, outcome="denied")
         raise HTTPException(status_code=403, detail="That password is not right.")
+
+
+def prove(request: Request, user: dict, password: str, has_code: bool = False) -> None:
+    """For steps that would lock the owner out: always the password, where there is one. Otherwise, or if two-step
+    sign-in is on and no code comes with the request, a full sign-in from the last ten minutes."""
+    if user.get("password_set"):
+        _confirm_password(request, user, password)
+    if not has_code and (user.get("totp_enabled_at") or not user.get("password_set")):
+        sessions.need_fresh(user)
 
 
 @app.post("/auth/mfa/setup", tags=["Auth"])
 @limiter.limit("10/hour")
 def mfa_setup(request: Request, body: PasswordBody, user: dict = Depends(get_current_user)):
-    need_db(), not_demo(user), _confirm_password(request, user, body.password)
+    need_db(), not_demo(user), prove(request, user, body.password)
     if user.get("totp_enabled_at"):
         raise HTTPException(status_code=409, detail="Two-step sign-in is already on.")
     secret = totp.new_secret()
@@ -300,7 +451,7 @@ def mfa_setup(request: Request, body: PasswordBody, user: dict = Depends(get_cur
 @app.post("/auth/mfa/enable", tags=["Auth"])
 @limiter.limit("20/hour")
 def mfa_enable(request: Request, body: CodeBody, user: dict = Depends(get_current_user)):
-    need_db(), not_demo(user)
+    need_db(), not_demo(user)          # only someone who passed the setup knows the secret
     if user.get("totp_enabled_at") or not user.get("totp_secret"):
         raise HTTPException(status_code=409, detail="Start the setup again.")
     _check_code(user["id"], body.code)
@@ -312,22 +463,27 @@ def mfa_enable(request: Request, body: CodeBody, user: dict = Depends(get_curren
         row = cur.fetchone()
         if not row:
             raise HTTPException(status_code=409, detail="Two-step sign-in is already on.")
-        user = dict(row)
+        how, user = user["session"]["how"], dict(row)
+    sessions.end(user["id"])
     audit(request, "auth.mfa_on", user)
-    return {"recovery_codes": codes, "session": api._session(user)}
+    return {"recovery_codes": codes, "session": api._session(request, user, how)}
 
 
 @app.post("/auth/mfa/disable", tags=["Auth"])
 @limiter.limit("10/hour")
-def mfa_disable(request: Request, body: CodeBody, user: dict = Depends(get_current_user)):
+def mfa_disable(request: Request, body: MfaOffBody, user: dict = Depends(get_current_user)):
+    """Needs the password, if there is one, and a code. Ends every other session."""
     need_db(), not_demo(user)
     if not user.get("totp_enabled_at"):
         raise HTTPException(status_code=409, detail="Two-step sign-in is already off.")
+    prove(request, user, body.password, has_code=bool(user.get("password_set")))
     _check_code(user["id"], body.code)
     with db_cursor() as cur:
         drop_two_step(cur, user["id"])
+    sessions.end(user["id"], keep=user["session"]["id"])
     audit(request, "auth.mfa_off", user)
-    return {"message": "Two-step sign-in is off."}
+    _tell(user, "Two-step sign-in was turned off", "If this was not you, change your password now and turn it on again.")
+    return {"message": "Two-step sign-in is off. Other devices are signed out."}
 
 
 # ── Profile and leaving ──────────────────────────────────────
@@ -362,7 +518,7 @@ def import_history(request: Request, body: HistoryBody, user: dict = Depends(get
 @app.get("/auth/export", tags=["Auth"])
 @limiter.limit("5/hour")
 def export_my_data(request: Request, user: dict = Depends(get_current_user)):
-    need_db(), not_demo(user)
+    need_db(), not_demo(user), sessions.need_fresh(user)
     with db_cursor() as cur:
         cur.execute("SELECT id, email, name, plan, created_at, email_verified_at, email_alerts FROM users WHERE id = %s", (user["id"],))
         profile = dict(cur.fetchone())
@@ -370,8 +526,10 @@ def export_my_data(request: Request, user: dict = Depends(get_current_user)):
         scans = [dict(r) for r in cur.fetchall()]
         cur.execute("SELECT at, action, outcome, ip FROM audit_log WHERE actor_id = %s ORDER BY id DESC LIMIT 5000", (user["id"],))
         events = [dict(r) for r in cur.fetchall()]
+        cur.execute("SELECT how, created_at, last_seen_at, ended_at, ip, device FROM sessions WHERE user_id = %s ORDER BY created_at", (user["id"],))
+        signins = [dict(r) for r in cur.fetchall()]
     audit(request, "auth.export", user)
-    return {"profile": profile, "scans": scans, "security_events": events}
+    return {"profile": profile, "scans": scans, "security_events": events, "sessions": signins}
 
 
 @app.post("/auth/delete-account", tags=["Auth"])
@@ -379,7 +537,7 @@ def export_my_data(request: Request, user: dict = Depends(get_current_user)):
 def delete_account(request: Request, body: DeleteBody, user: dict = Depends(get_current_user)):
     """Delete the account, its private scans, and any organization where it is the only member.
     Scans it made for an organization that goes on stay there, without its name."""
-    need_db(), not_demo(user), _confirm_password(request, user, body.password)
+    need_db(), not_demo(user), prove(request, user, body.password)
     if body.confirm.lower().strip() != user["email"]:
         raise HTTPException(status_code=400, detail="Type your e-mail address exactly to confirm.")
     if user.get("plan") == "pro":
@@ -393,5 +551,6 @@ def delete_account(request: Request, body: DeleteBody, user: dict = Depends(get_
         cur.execute("UPDATE scan_history SET user_id = NULL, user_email = 'former member' WHERE user_id = %s AND org_id IS NOT NULL", (user["id"],))
         cur.execute("UPDATE api_keys SET revoked_at = NOW() WHERE created_by = %s AND revoked_at IS NULL", (user["id"],))
         cur.execute("DELETE FROM users WHERE id = %s", (user["id"],))
+    request.state.session_cookie = ""
     audit(request, "auth.delete_account", user)
     return {"message": "Your account is deleted."}

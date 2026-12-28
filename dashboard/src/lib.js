@@ -1,44 +1,44 @@
 // API calls and the signed-in session.
-export const API = import.meta.env.VITE_API_URL || "https://quantumguard-api.onrender.com";
-const KEY = "qg.session";
+export const API = __API__;          // set at build time: see apiOf in vercel.mjs
+const KEY = "qg.signed-in";
 
-const read = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } };
-let session = typeof window === "undefined" ? null : read();
+// The session itself is in a cookie that no script can read, ours included. This is only a note that there may be
+// one, so that visitors who never signed in do not wake the service.
+const note = { get: () => { try { localStorage.removeItem("qg.session"); return localStorage.getItem(KEY) === "1"; } catch { return false; } },
+  set: (on) => { try { if (on) localStorage.setItem(KEY, "1"); else localStorage.removeItem(KEY); } catch { /* private browsing */ } } };
+let signedIn = typeof window === "undefined" ? false : note.get();
 const listeners = new Set();
-export const getSession = () => session;
-export const onSession = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
-export const setSession = (body) => {
-  session = body ? { token: body.access_token, at: Date.now() } : null;
-  try { if (session) localStorage.setItem(KEY, JSON.stringify(session)); else localStorage.removeItem(KEY); } catch { /* private browsing */ }
-  listeners.forEach((fn) => fn(session));
-};
+export const isSignedIn = () => signedIn;
+export const onSignedIn = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
+export const setSignedIn = (on) => { signedIn = on; note.set(on); listeners.forEach((fn) => fn(on)); };
+
+// Sensitive steps ask again who is there. The dialog in ui.jsx registers itself here.
+let confirmIdentity = null;
+export const onConfirmIdentity = (fn) => { confirmIdentity = fn; return () => { confirmIdentity = null; }; };
 
 export class ApiError extends Error { constructor(message, status) { super(message); this.status = status; } }
 
 export async function call(path, { method = "GET", body, form, signal } = {}) {
-  const sent = session?.token;
-  const headers = { ...(sent && { Authorization: `Bearer ${sent}` }), ...(body && { "Content-Type": "application/json" }) };
+  if (!API) throw new ApiError("This preview of the site is not connected to a service.", 0);
+  const headers = { "X-QG-Client": "web", ...(body && { "Content-Type": "application/json" }) };
   let res;
   try {
-    res = await fetch(API + path, { method, headers, body: form || (body && JSON.stringify(body)), signal });
+    res = await fetch(API + path, { method, headers, credentials: "include", body: form || (body && JSON.stringify(body)), signal });
   } catch (e) {
     if (e.name === "AbortError") throw e;
     throw new ApiError("We could not reach the service. It may be waking up, which takes up to a minute. Try again shortly.", 0);
   }
   const data = await res.json().catch(() => null);
   if (res.ok) return data;
-  if (res.status === 401 && sent && sent === session?.token && !path.startsWith("/auth/mfa")) setSession(null);
+  if (res.status === 403 && data?.reauth && confirmIdentity) {
+    if (await confirmIdentity()) return call(path, { method, body, form, signal });
+    throw new ApiError("Nothing was changed, because you did not confirm that it is you.", 403);
+  }
+  if (res.status === 401 && signedIn && !path.startsWith("/auth/mfa") && !path.startsWith("/auth/google")) setSignedIn(false);
   const detail = typeof data?.detail === "string" ? data.detail : null;
   if (res.status === 429 && !detail) throw new ApiError("You have reached the limit for now. Please try again later.", 429);
   if (res.status === 422) throw new ApiError("Something in the form is not right. Check it and try again.", 422);
   throw new ApiError(detail || "The service had a problem. Please try again in a moment.", res.status);
-}
-
-// Keep a working session alive while the page is used
-export async function refreshIfOld() {
-  if (session && Date.now() - session.at > 25 * 60 * 1000) {
-    try { setSession(await call("/auth/refresh", { method: "POST" })); } catch { /* a 401 already signed out */ }
-  }
 }
 
 export const day = (value) => value ? new Date(value).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";

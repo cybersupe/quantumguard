@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { PRODUCTION_API, apiOf, config, policy } from "../vercel.mjs";
 import { expect, test } from "vitest";
 import { INFO, counted, findingsCsv, nameOf, posture, relatedControls, scoreText } from "../src/lib.js";
 import { META } from "../src/site/meta.js";
@@ -49,7 +50,22 @@ test("each public page has its own title and description, and security headers a
   const all = Object.values(META);
   expect(new Set(all.map(([t]) => t)).size).toBe(all.length);
   all.forEach(([title, text]) => { expect(title.length).toBeLessThan(75); expect(text.length).toBeLessThan(170); });
-  const csp = JSON.parse(fs.readFileSync(path.join(root, "vercel.json"))).headers[0].headers[0].value;
-  expect(csp).toContain("https://quantumguard-api.onrender.com");
+  const csp = policy({});
+  expect(csp).toContain("connect-src 'self' https://api.quantumguard.site ");
   expect(csp).not.toMatch(/script-src[^;]*unsafe/);
+});
+
+test("each environment may reach its own API and no other", () => {
+  const connect = (e) => policy(e).match(/connect-src ([^;]*)/)[1].split(" ");
+  const staging = { VITE_API_URL: "https://api-staging.quantumguard.site", VITE_STAGE: "staging", VITE_FIREBASE_PROJECT: "qg-staging" };
+  expect(connect(staging)).toContain("https://api-staging.quantumguard.site");
+  expect(connect(staging)).not.toContain(PRODUCTION_API);
+  expect(policy(staging)).toContain("frame-src https://qg-staging.firebaseapp.com ");
+  const strip = (e) => policy(e).replace(apiOf(e), "API").replace(/https:\/\/[\w-]+\.firebaseapp/, "PROJECT");
+  expect(strip(staging)).toBe(strip({}));                                      // otherwise exactly the production rules
+  expect(connect({ VERCEL_ENV: "preview" }).join()).not.toMatch(/quantumguard/); // an unconfigured preview has no API at all
+  expect(apiOf({ VERCEL_ENV: "production" })).toBe(PRODUCTION_API);
+  for (const bad of ["http://api.example.com", "https://a.example; script-src *", "https://a.example/x"]) expect(() => policy({ VITE_API_URL: bad })).toThrow();
+  expect(fs.existsSync(path.join(root, "vercel.json"))).toBe(false);             // Vercel refuses two configuration files
+  expect(config.headers[0].headers.map((h) => h.key)).toEqual(expect.arrayContaining(["Content-Security-Policy", "X-Frame-Options", "X-Content-Type-Options"]));
 });

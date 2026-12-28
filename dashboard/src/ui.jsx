@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
-import { call, getSession, onSession, setSession } from "./lib.js";
+import { call, isSignedIn, onConfirmIdentity, onSignedIn, setSignedIn } from "./lib.js";
 
 export const Logo = () => (<>
   <svg viewBox="0 0 34 26" aria-hidden="true"><circle cx="12" cy="11.5" r="8.5" fill="none" stroke="currentColor" strokeWidth="3.6" /><path d="M12 20h22" stroke="#25a897" strokeWidth="3.6" /></svg>QuantumGuard</>);
@@ -10,13 +10,31 @@ export const useMe = () => useContext(Me);
 export function MeProvider({ children }) {
   const [state, setState] = useState({ me: null, ready: false });
   const reload = useCallback(async () => {
-    if (!getSession()) { setState({ me: null, ready: true }); return; }
+    if (!isSignedIn()) { setState({ me: null, ready: true }); return; }
     try { setState({ me: await call("/auth/me"), ready: true }); }
-    catch (e) { setState((s) => ({ me: getSession() ? s.me : null, ready: true, error: getSession() ? e.message : null })); }
+    catch (e) { setState((s) => ({ me: isSignedIn() ? s.me : null, ready: true, error: isSignedIn() ? e.message : null })); }
   }, []);
-  useEffect(() => { reload(); return onSession((s) => { if (!s) setState({ me: null, ready: true }); }); }, [reload]);
-  const signOut = useCallback(() => setSession(null), []);
-  return <Me.Provider value={{ ...state, reload, signOut }}>{children}</Me.Provider>;
+  useEffect(() => { reload(); return onSignedIn((on) => { if (!on) setState({ me: null, ready: true }); }); }, [reload]);
+  // The server ends the session. If it cannot be reached we say so, because the session would live on.
+  const signOut = useCallback(async () => { await call("/auth/logout", { method: "POST" }).catch((e) => { if (e.status !== 401) throw e; }); setSignedIn(false); }, []);
+  return <Me.Provider value={{ ...state, reload, signOut }}>{children}<ConfirmIdentity me={state.me} /></Me.Provider>;
+}
+
+// ── "Is it you?" before sensitive steps ──────────────────────
+function ConfirmIdentity({ me }) {
+  const [answer, setAnswer] = useState(null), [form, setForm] = useState({ password: "", code: "" }), act = useAction(), box = useRef(null), ok = useRef(false);
+  useEffect(() => onConfirmIdentity(() => new Promise((resolve) => { ok.current = false; setForm({ password: "", code: "" }); setAnswer(() => resolve); })), []);
+  useEffect(() => { if (answer) { act.clear(); box.current.showModal(); } }, [answer]); // eslint-disable-line
+  if (!answer || !me) return null;
+  const done = () => { ok.current = true; box.current.close(); };
+  const send = (work) => act.run(async () => { await work(); done(); return {}; });
+  return (<dialog ref={box} aria-labelledby="who" onClose={() => { answer(ok.current); setAnswer(null); }}><h2 id="who">Confirm that it is you</h2><p>This step needs a recent sign-in.</p>
+    <form onSubmit={(e) => { e.preventDefault(); if (me.password_set) send(() => call("/auth/reauth", { method: "POST", body: { password: form.password, code: form.code || undefined } })); }}>
+      {me.password_set && <Field label="Password" type="password" autoComplete="current-password" required value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />}
+      {me.two_step && <Field label="Code from your authenticator app" autoComplete="one-time-code" required minLength={6} value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />}
+      <Outcome of={act} /><div className="row">{me.password_set && <button className="btn" disabled={act.busy}>Confirm</button>}
+        {me.google_linked && <button type="button" className={`btn ${me.password_set ? "plain" : ""}`} disabled={act.busy} onClick={() => send(async () => (await import("./google.js")).googleConfirm(form.code))}>Confirm with Google</button>}
+        <button type="button" className="btn plain" onClick={() => box.current.close()}>Cancel</button></div></form></dialog>);
 }
 
 // ── Loading data ─────────────────────────────────────────────

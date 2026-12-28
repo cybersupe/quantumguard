@@ -29,7 +29,6 @@ import requests
 from contextlib import contextmanager
 
 from typing import Optional
-from datetime import timedelta
 
 import psycopg2
 import psycopg2.extras
@@ -51,7 +50,7 @@ from passlib.context import CryptContext
 
 import json
 
-from core import keys as org_keys
+from core import keys as org_keys, settings, tokens
 from core.archive import UnsafeArchive, safe_extract
 from core.netguard import BlockedTarget, parse_github_url
 from core.ratelimit import DAILY_SCANS, client_ip, daily_quota
@@ -91,13 +90,13 @@ except ImportError:
     calculate_unified_quantum_risk = None
 
 # ── Firebase Admin ────────────────────────────────────────────
-# _firebase_ready: Firestore access (needs the service account)
-# _firebase_auth:  ID token verification (needs only the project id)
+# _firebase_auth:  Google sign-in tokens can be verified (needs only the project id)
+# _firebase_ready: they can also be checked for revoked or disabled accounts (needs the service account)
 _firebase_ready = False
 _firebase_auth = False
 try:
     import firebase_admin
-    from firebase_admin import auth as fb_auth, credentials as fb_credentials, firestore as fb_firestore
+    from firebase_admin import auth as fb_auth, credentials as fb_credentials
     _sdk_json = os.getenv("FIREBASE_ADMIN_SDK_JSON")
     _project = os.getenv("FIREBASE_PROJECT_ID")
     if _sdk_json:
@@ -148,26 +147,13 @@ MAX_REPO_ZIP = 40 * 1024 * 1024
 MAX_JSON_BODY = 256 * 1024
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 
-# Secrets that were published in the repository. They must never be accepted again.
-_PUBLISHED_SECRETS = {"quantumguard-secret-2026", "CHANGE_THIS_IN_PRODUCTION_USE_ENV_VAR"}
-
-
-def _require_secret(name: str) -> str:
-    value = os.getenv(name, "")
-    if len(value) < 32 or value in _PUBLISHED_SECRETS:
-        raise RuntimeError(f"{name} must be set to a private random value of at least 32 characters")
-    return value
-
-
-SECRET_KEY = _require_secret("JWT_SECRET_KEY")
+_require_secret = tokens.strong
+tokens.keys()               # refuse to start without a proper signing key
 
 # POST /scan reads the server's own disk, so it is off unless the operator names one
 # directory it may read. Only then is API_KEY needed.
 LOCAL_SCAN_ROOT = os.getenv("LOCAL_SCAN_ROOT", "")
 API_KEY = _require_secret("API_KEY") if LOCAL_SCAN_ROOT else ""
-ALGORITHM                   = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "60"))
-ENVIRONMENT                 = os.getenv("ENVIRONMENT", "production")
 
 if stripe is not None:
     stripe.api_key = os.getenv("STRIPE_SECRET_KEY", "")
@@ -180,6 +166,7 @@ CORS_ORIGINS = [o.strip().rstrip("/") for o in os.getenv(
     "CORS_ORIGINS",
     "https://quantumguard.site,https://www.quantumguard.site,https://quantumguard-one.vercel.app",
 ).split(",") if o.strip()]
+ENVIRONMENT = settings.check(CORS_ORIGINS, FRONTEND_URL)
 
 
 # ============================================================
@@ -428,6 +415,7 @@ def init_db():
             """)
 
             applied = migrate(conn)
+            settings.claim_database(cur, ENVIRONMENT)
             conn.commit()
             cur.close()
             if applied:
@@ -439,6 +427,8 @@ def init_db():
         # Fail closed: silently switching to memory would hide every account and lose new ones.
         db_pool = None
         logger.error("Database init failed: %s", type(e).__name__)
+        if isinstance(e, settings.UnsafeSettings):
+            raise
         raise RuntimeError("DATABASE_URL is set but the database is not usable") from None
 
 
@@ -654,65 +644,35 @@ _DUMMY_HASH = pwd_context.hash(uuid.uuid4().hex)
 # JWT
 # ============================================================
 
-JWT_ISSUER = "quantumguard"
-
-
-def create_access_token(user: dict) -> str:
-    now = datetime.datetime.now(datetime.timezone.utc)
-    return jwt.encode({
-        "sub": user["id"], "iss": JWT_ISSUER, "aud": JWT_ISSUER, "jti": uuid.uuid4().hex,
-        "tv": user.get("token_version") or 0,
-        "iat": now, "exp": now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
-    }, SECRET_KEY, algorithm=ALGORITHM)
-
-
 def _unauthorized(detail: str) -> HTTPException:
     return HTTPException(status_code=401, detail=friendly_error(detail),
                          headers={"WWW-Authenticate": "Bearer"})
 
 
+def _presented_token(request: Request, credentials: Optional[HTTPAuthorizationCredentials]) -> Optional[str]:
+    """A program's bearer token, or our own site's cookie. The cookie counts only with a header that other
+    sites cannot send without our permission (CORS), so they cannot act for a signed-in visitor."""
+    if credentials:
+        return credentials.credentials
+    cookie, origin = request.cookies.get(sessions.COOKIE), request.headers.get("origin")
+    if not cookie or request.headers.get("x-qg-client") != "web" or (origin and origin not in CORS_ORIGINS):
+        return None
+    return cookie
+
+
 def _user_from_token(token: str) -> dict:
-    """Resolve a QuantumGuard token to a live account."""
+    """Resolve a session token to a live session of a live account."""
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], issuer=JWT_ISSUER,
-                             audience=JWT_ISSUER, options={"require": ["exp", "iat", "sub", "tv"]})
+        claims = tokens.read(token, sessions.AUDIENCE, ("sid", "tv"))
     except jwt.PyJWTError:
         raise _unauthorized("Invalid or expired token")
-    user = db_get_user_by_id(payload["sub"])
-    if not user or payload["tv"] != (user.get("token_version") or 0):
+    user = db_get_user_by_id(claims["sub"])
+    if not user or claims["tv"] != (user.get("token_version") or 0):
         raise _unauthorized("Invalid or expired token")
-    return {**user, "kind": "user"}
-
-
-def _user_from_firebase(token: str) -> dict:
-    """Resolve a Google sign-in. Firebase checks signature, audience, issuer and expiry."""
-    if not _firebase_auth:
+    session = sessions.check(claims["sid"], user["id"])
+    if not session:
         raise _unauthorized("Invalid or expired token")
-    try:
-        claims = fb_auth.verify_id_token(token)
-    except Exception:
-        raise _unauthorized("Invalid or expired token")
-    return {"id": claims["uid"], "email": claims.get("email", ""), "kind": "firebase",
-            "plan": _firestore_plan(claims["uid"])}
-
-
-_plan_cache: dict[str, tuple[float, str]] = {}
-
-
-def _firestore_plan(uid: str) -> str:
-    cached = _plan_cache.get(uid)
-    if cached and cached[0] > time.monotonic():
-        return cached[1]
-    plan = "free"
-    if _firebase_ready:
-        try:
-            plan = (fb_firestore.client().collection("users").document(uid).get().to_dict() or {}).get("plan", "free")
-        except Exception as exc:
-            logger.warning("Firestore plan lookup failed: %s", type(exc).__name__)
-    if len(_plan_cache) > 10_000:
-        _plan_cache.clear()
-    _plan_cache[uid] = (time.monotonic() + 60, plan)
-    return plan
+    return {**user, "kind": "user", "session": session}
 
 
 def _org_from_api_key(key: str) -> dict:
@@ -742,28 +702,11 @@ def get_current_user(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ) -> dict:
-    """A QuantumGuard (email + password) account."""
-    if not credentials:
+    """The signed-in person."""
+    token = _presented_token(request, credentials)
+    if not token:
         raise _unauthorized("Authentication required")
-    user = _user_from_token(credentials.credentials)
-    request.state.identity = user
-    return user
-
-
-def get_account(
-    request: Request,
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-) -> dict:
-    """Any signed-in person: QuantumGuard account or Google sign-in."""
-    if not credentials:
-        raise _unauthorized("Authentication required")
-    token = credentials.credentials
-    try:
-        ours = jwt.get_unverified_header(token).get("alg") == ALGORITHM
-    except jwt.PyJWTError:
-        raise _unauthorized("Invalid or expired token")
-    # The header only picks which verifier runs; each one fully checks the token itself.
-    user = _user_from_token(token) if ours else _user_from_firebase(token)
+    user = _user_from_token(token)
     request.state.identity = user
     return user
 
@@ -777,9 +720,9 @@ def get_optional_identity(
     identity = None
     if x_api_key:
         identity = _org_from_api_key(x_api_key)
-    elif credentials:
+    elif _presented_token(request, credentials):
         try:
-            identity = get_account(request, credentials)
+            identity = get_current_user(request, credentials)
         except HTTPException:
             identity = None  # an expired session still gets the anonymous quota
     request.state.identity = identity
@@ -836,6 +779,12 @@ app = FastAPI(
 )
 
 app.state.limiter = limiter
+
+
+def _ask_again(request: Request, exc) -> JSONResponse:
+    return JSONResponse({"detail": exc.detail, "reauth": True}, status_code=403)
+
+
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
@@ -854,6 +803,12 @@ async def shutdown():
 # ============================================================
 # HTTP HARDENING
 # ============================================================
+
+def _cookie(token: str) -> str:
+    """HttpOnly: page scripts cannot read it. SameSite=Strict: other sites cannot make the browser send it."""
+    lives = int(sessions.WHOLE.total_seconds()) if token else 0
+    return f"{sessions.COOKIE}={token}; Max-Age={lives}; Path=/; HttpOnly; SameSite=Strict" + ("" if sessions.LOCAL else "; Secure")
+
 
 class HardeningMiddleware:
     """Caps request bodies (including chunked ones) and adds security headers."""
@@ -876,6 +831,7 @@ class HardeningMiddleware:
         if not length.isdigit() or int(length) > limit:
             return await JSONResponse({"detail": friendly_error("ZIP too large") if limit > MAX_ZIP_SIZE
                                        else "Request is too large."}, status_code=413)(scope, receive, send)
+        scope["state"] = state = scope.get("state") or {}
         seen = 0
 
         async def limited_receive():
@@ -892,6 +848,8 @@ class HardeningMiddleware:
                 message["headers"] = [*message["headers"], *(h for h in self.HEADERS if h[0] not in present)]
                 if b"cache-control" not in present:
                     message["headers"].append((b"cache-control", b"no-store"))
+                if "session_cookie" in state:
+                    message["headers"].append((b"set-cookie", _cookie(state["session_cookie"]).encode()))
             await send(message)
 
         await self.app(scope, limited_receive, hardened_send)
@@ -901,9 +859,9 @@ app.add_middleware(HardeningMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_credentials=False,
+    allow_credentials=True,           # the session cookie; only for the origins listed above
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-QG-Client"],
     max_age=3600,
 )
 
@@ -925,7 +883,7 @@ class LoginRequest(BaseModel):
     password: str = Field(max_length=128)
 
 class PasswordChangeRequest(BaseModel):
-    current_password: str = Field(max_length=128)
+    current_password: str = Field("", max_length=128)      # not needed if none is set, as after Google sign-in
     new_password:     str = Field(max_length=128)
 
 class ScanRequest(BaseModel):
@@ -1055,7 +1013,7 @@ def _download_github_zip(github_url: str, github_token: Optional[str] = None):
 def _record_scan(request: Request, identity: Optional[dict], target: str,
                  score: int, findings: int, scan_type: str, report: Optional[dict] = None) -> Optional[str]:
     """Save to history and return the scan id. Demo and anonymous scans are not saved."""
-    if not identity or identity["kind"] == "firebase" or identity.get("is_demo"):
+    if not identity or identity.get("is_demo"):
         return None
     if identity["kind"] == "api_key":
         org_id, user_id = identity["org_id"], None
@@ -1115,16 +1073,21 @@ def _build_top_findings(findings):
 # AUTH ENDPOINTS
 # ============================================================
 
-def _session(user: dict) -> dict:
-    return {
-        "access_token": create_access_token(user), "token_type": "bearer",
-        "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        "user": {k: user.get(k) for k in ("id", "email", "name", "plan", "scan_count")},
-    }
+def _session(request: Request, user: dict, how: str = "password") -> dict:
+    """Start a session. Our own site gets it as a cookie its scripts cannot read; programs get a token."""
+    sid = sessions.start(user["id"], request, how)
+    token = tokens.sign({"sub": user["id"], "sid": sid, "tv": user.get("token_version") or 0}, sessions.AUDIENCE, sessions.WHOLE)
+    body = {"expires_in": int(sessions.WHOLE.total_seconds()), "idle_timeout": int(sessions.IDLE.total_seconds()),
+            "user": {k: user.get(k) for k in ("id", "email", "name", "plan", "scan_count")}}
+    if request.headers.get("x-qg-client") == "web":
+        request.state.session_cookie = token
+        return body
+    return {"access_token": token, "token_type": "bearer", **body}
 
 
 def _bump_token_version(user: dict, new_hash: Optional[str] = None) -> dict:
-    """Invalidate every token already issued to this user."""
+    """End every session of this user."""
+    sessions.end(user["id"])
     if db_pool is None:
         stored = USERS_MEMORY[user["email"]]
         stored["token_version"] = (stored.get("token_version") or 0) + 1
@@ -1134,6 +1097,7 @@ def _bump_token_version(user: dict, new_hash: Optional[str] = None) -> dict:
     with db_cursor() as cur:
         if new_hash:
             accounts.set_password(cur, user["id"], new_hash)
+            cur.execute("UPDATE users SET password_set = TRUE WHERE id = %s", (user["id"],))
         cur.execute("UPDATE users SET token_version = token_version + 1 WHERE id = %s RETURNING *", (user["id"],))
         return dict(cur.fetchone())
 
@@ -1161,17 +1125,21 @@ def register(request: Request, body: RegisterRequest, tasks: BackgroundTasks):
         raise HTTPException(status_code=409, detail=friendly_error("Email already registered"))
     audit(request, "auth.register", user)
     tasks.add_task(accounts.send_verification, user)
-    return _session(user)
+    return _session(request, user)
 
 
 @app.post("/auth/login", tags=["Auth"])
 @limiter.limit("20/hour")
 def login(request: Request, body: LoginRequest):
-    user = db_get_user(body.email.lower().strip())
+    email = body.email.lower().strip()
+    sessions.refuse_guessing(email, request)
+    user = db_get_user(email)
     valid = verify_password(body.password, accounts.password_hash(user) if user else _DUMMY_HASH)
     if not user or not valid:
+        sessions.count_failure(email, request)
         audit(request, "auth.login", user, outcome="denied")
         raise HTTPException(status_code=401, detail=friendly_error("Invalid email or password"))
+    sessions.forget_failures(email, request)
     return accounts.finish_login(request, user)
 
 
@@ -1182,7 +1150,7 @@ def get_me(current_user: dict = Depends(get_current_user)):
                  if k in current_user}
     user_data.update(email_verified=bool(current_user.get("email_verified_at")), two_step=bool(current_user.get("totp_enabled_at")),
                      password_set=current_user.get("password_set", True), is_demo=bool(current_user.get("is_demo")),
-                     email_alerts=current_user.get("email_alerts", True), email_ready=mailer.configured(),
+                     email_alerts=current_user.get("email_alerts", True), email_ready=mailer.configured(), google_linked=accounts.google_linked(current_user["id"]),
                      platform_admin=current_user["email"] in os.getenv("PLATFORM_ADMIN_EMAILS", "").lower().replace(" ", "").split(","))
     org = db_get_membership(current_user["id"])
     if org:
@@ -1190,10 +1158,13 @@ def get_me(current_user: dict = Depends(get_current_user)):
     return user_data
 
 
-@app.post("/auth/refresh", tags=["Auth"])
-@limiter.limit("30/hour")
-def refresh_token(request: Request, current_user: dict = Depends(get_current_user)):
-    return {"access_token": create_access_token(current_user), "token_type": "bearer"}
+@app.post("/auth/logout", tags=["Auth"])
+def logout(request: Request, current_user: dict = Depends(get_current_user)):
+    """End this session on the server, not only in the browser."""
+    sessions.end(current_user["id"], only=current_user["session"]["id"])
+    request.state.session_cookie = ""
+    audit(request, "auth.logout", current_user)
+    return {"message": "Signed out."}
 
 
 @app.post("/auth/logout-all", tags=["Auth"])
@@ -1202,6 +1173,7 @@ def logout_all(request: Request, current_user: dict = Depends(get_current_user))
     """Sign out everywhere, including any stolen token."""
     accounts.not_demo(current_user)
     _bump_token_version(current_user)
+    request.state.session_cookie = ""
     audit(request, "auth.logout_all", current_user)
     return {"message": "Signed out on all devices."}
 
@@ -1211,14 +1183,12 @@ def logout_all(request: Request, current_user: dict = Depends(get_current_user))
 def change_password(request: Request, body: PasswordChangeRequest,
                     current_user: dict = Depends(get_current_user)):
     accounts.not_demo(current_user)
-    if not verify_password(body.current_password, accounts.password_hash(current_user)):
-        audit(request, "auth.change_password", current_user, outcome="denied")
-        raise HTTPException(status_code=403, detail="Current password is incorrect.")
+    accounts.prove(request, {"password_set": True, **current_user}, body.current_password)
     if len(body.new_password) < 8:
         raise HTTPException(status_code=400, detail=friendly_error("Password must be at least"))
     user = _bump_token_version(current_user, hash_password(body.new_password))
     audit(request, "auth.change_password", current_user)
-    return _session(user)
+    return _session(request, user, current_user["session"]["how"])
 
 
 @app.get("/auth/history", tags=["Auth"])
@@ -1275,6 +1245,8 @@ def org_invite(request: Request, body: OrgInviteRequest, tasks: BackgroundTasks,
         raise HTTPException(status_code=400, detail=f"Role must be one of: {', '.join(sorted(ASSIGNABLE_ROLES))}.")
     if body.role == "admin" and not can(ctx["role"], Perm.ADMIN_MANAGE):
         raise HTTPException(status_code=403, detail="Only the organisation owner can invite admins.")
+    if body.role == "admin":
+        sessions.need_fresh(ctx["user"])
     email, org = body.email.lower().strip(), ctx["org"]
     invite_id = str(uuid.uuid4())
     with db_cursor() as cur:
@@ -1381,6 +1353,8 @@ def org_change_role(request: Request, email: str, body: RoleRequest,
                     ctx: dict = Depends(require(Perm.ADMIN_MANAGE))):
     if body.role not in ASSIGNABLE_ROLES:
         raise HTTPException(status_code=400, detail=f"Role must be one of: {', '.join(sorted(ASSIGNABLE_ROLES))}.")
+    if body.role == "admin":
+        sessions.need_fresh(ctx["user"])
     org = ctx["org"]
     with db_cursor() as cur:
         member = _find_member(cur, org["id"], email)
@@ -1430,6 +1404,7 @@ def list_api_keys(ctx: dict = Depends(require(Perm.APIKEY_MANAGE))):
 @app.post("/org/api-keys", tags=["Org"], status_code=201)
 @limiter.limit("20/hour")
 def create_api_key(request: Request, body: ApiKeyRequest, ctx: dict = Depends(require(Perm.APIKEY_MANAGE))):
+    sessions.need_fresh(ctx["user"])
     key, prefix, key_hash = org_keys.generate()
     key_id = str(uuid.uuid4())
     with db_cursor() as cur:
@@ -1493,7 +1468,7 @@ def health():
         except Exception:
             _db_seen = 0.0
             return JSONResponse({"status": "unhealthy", "version": "4.0.0", "db": "unreachable"}, status_code=503)
-    return {"status": "healthy", "version": "4.0.0", "tool": "QuantumGuard",
+    return {"status": "healthy", "version": "4.0.0", "tool": "QuantumGuard", "environment": ENVIRONMENT,
             "db": "postgresql" if db_pool else "memory (no DATABASE_URL set)",
             "pqc_handshake_check": "available" if can_verify() else "unavailable: needs OpenSSL 3.5 or later"}
 
@@ -1820,36 +1795,22 @@ def _metadata_user(obj) -> Optional[str]:
 
 
 def _set_plan(user_id: str, plan: str, customer_id: Optional[str] = None) -> bool:
-    """Store the plan wherever this account lives. False if nothing was written."""
+    """Store the plan. False if there is no such account."""
     written = False
     if db_pool is not None:
         with db_cursor() as cur:
             cur.execute("""UPDATE users SET plan = %s, stripe_customer_id = COALESCE(%s, stripe_customer_id)
                            WHERE id = %s""", (plan, customer_id, user_id))
             written = cur.rowcount > 0
-    if _firebase_ready and not written:
-        record = {"plan": plan, **({"stripeCustomerId": customer_id} if customer_id else {})}
-        fb_firestore.client().collection("users").document(user_id).set(record, merge=True)
-        _plan_cache.pop(user_id, None)
-        written = True
     return written
 
 
 def _customer_id(account: dict) -> Optional[str]:
-    if account.get("stripe_customer_id"):
-        return account["stripe_customer_id"]
-    if _firebase_ready:
-        doc = fb_firestore.client().collection("users").document(account["id"]).get()
-        return (doc.to_dict() or {}).get("stripeCustomerId")
-    return None
+    return account.get("stripe_customer_id")
 
 
 def _owned_subscriptions(account: dict, customer_id: Optional[str]) -> list:
-    """The customer's subscriptions that were really bought by this account.
-
-    The customer id may come from Firestore, which browsers can write to if its rules are
-    loose, so ownership is confirmed against Stripe before it is trusted.
-    """
+    """The customer's subscriptions that were really bought by this account, confirmed against Stripe."""
     if not customer_id:
         return []
     subs = stripe.Subscription.list(customer=customer_id, status="all", limit=20).data
@@ -1858,7 +1819,7 @@ def _owned_subscriptions(account: dict, customer_id: Optional[str]) -> list:
 
 @app.post("/create-checkout-session")
 @limiter.limit("5/minute")
-def create_checkout_session(request: Request, body: BillingBody, account: dict = Depends(get_account)):
+def create_checkout_session(request: Request, body: BillingBody, account: dict = Depends(get_current_user)):
     if not BILLING_ENABLED:
         raise HTTPException(status_code=403, detail="QuantumGuard is free during the beta. There is nothing to buy.")
     _need_stripe()
@@ -1916,7 +1877,7 @@ def _apply_stripe_event(request: Request, event) -> dict:
 
 @app.post("/refresh-plan")
 @limiter.limit("10/minute")
-def refresh_plan(request: Request, body: BillingBody, account: dict = Depends(get_account)):
+def refresh_plan(request: Request, body: BillingBody, account: dict = Depends(get_current_user)):
     """Confirm the plan with Stripe after checkout, without waiting for the webhook."""
     if stripe is None or not stripe.api_key:
         return {"plan": "free", "source": "stripe_not_configured"}
@@ -1940,7 +1901,7 @@ def refresh_plan(request: Request, body: BillingBody, account: dict = Depends(ge
 
 @app.post("/customer-portal")
 @limiter.limit("5/minute")
-def customer_portal(request: Request, body: BillingBody, account: dict = Depends(get_account)):
+def customer_portal(request: Request, body: BillingBody, account: dict = Depends(get_current_user)):
     _need_stripe()
     try:
         customer_id = _customer_id(account)
@@ -1957,21 +1918,13 @@ def customer_portal(request: Request, body: BillingBody, account: dict = Depends
 
 @app.post("/billing-info")
 @limiter.limit("10/minute")
-def billing_info(request: Request, body: BillingBody, account: dict = Depends(get_account)):
+def billing_info(request: Request, body: BillingBody, account: dict = Depends(get_current_user)):
     """Plan, next billing date and usage for the billing page."""
     result: dict = {
         "plan": account.get("plan") or "free", "next_billing_date": None,
         "scans_today": 0, "total_scans": account.get("scan_count") or 0,
         "scans_limit": DAILY_SCANS["free"], "subscription_status": None,
     }
-    if account["kind"] == "firebase" and _firebase_ready:
-        try:
-            data = fb_firestore.client().collection("users").document(account["id"]).get().to_dict() or {}
-            result["total_scans"] = data.get("totalScans", 0)
-            if data.get("lastScanDate") == datetime.date.today().strftime("%a %b %d %Y"):
-                result["scans_today"] = data.get("scansToday", 0)
-        except Exception as exc:
-            logger.warning("billing_info firestore error: %s", type(exc).__name__)
     if stripe is not None and stripe.api_key:
         try:
             for sub in _owned_subscriptions(account, _customer_id(account)):
@@ -2022,5 +1975,7 @@ def ratings_summary(request: Request):
 # ============================================================
 # Imported last: they add their endpoints to `app` and use the helpers defined above.
 
-from core import mailer  # noqa: E402
+from core import mailer, sessions  # noqa: E402
 from services import accounts, assets, business, plan, scans  # noqa: E402,F401
+
+app.add_exception_handler(sessions.Reauth, _ask_again)

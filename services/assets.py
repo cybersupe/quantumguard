@@ -237,6 +237,8 @@ def tidy() -> None:
     days = int(os.getenv("SCAN_RETENTION_DAYS", "365"))
     with db_cursor() as cur:
         cur.execute("DELETE FROM scan_history WHERE created_at < NOW() - make_interval(days => %s)", (days,))
+        cur.execute("DELETE FROM sessions WHERE COALESCE(ended_at, expires_at) < NOW() - INTERVAL '30 days'")
+        cur.execute("DELETE FROM auth_failures WHERE since < NOW() - INTERVAL '1 day'")
         cur.execute("DELETE FROM email_tokens WHERE expires_at < NOW() - INTERVAL '7 days'")
         cur.execute("DELETE FROM notifications WHERE created_at < NOW() - INTERVAL '180 days'")
 

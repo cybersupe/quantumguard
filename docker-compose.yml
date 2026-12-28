@@ -23,6 +23,7 @@ services:
     environment:
       DATABASE_URL: postgresql://quantumguard:${POSTGRES_PASSWORD}@db:5432/quantumguard
       RATE_LIMIT_STORAGE_URI: redis://redis:6379/0
+      ENVIRONMENT: development        # cookies over plain http, for this computer only. Real use needs HTTPS: SELF_HOSTING.md
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in .env}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
     ports: ["127.0.0.1:8000:8000"]

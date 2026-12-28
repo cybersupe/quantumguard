@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
-import { call, setSession } from "../lib.js";
+import { call, setSignedIn } from "../lib.js";
 import { Busy, Field, Outcome, useAction, useMe } from "../ui.jsx";
 
 const Box = ({ title, children }) => <div className="page"><div className="wrap"><div className="auth"><h1 style={{ fontSize: "2.1rem" }}>{title}</h1>{children}</div></div></div>;
@@ -12,18 +12,26 @@ export function SignIn({ register = false }) {
   const [form, setForm] = useState({ email: "", password: "", name: "" });
   const [ticket, setTicket] = useState(null);
   const [code, setCode] = useState("");
+  const [link, setLink] = useState(null);
   const [query] = useSearchParams();
   const go = useNavigate(), act = useAction(), { me, reload } = useMe();
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   const enter = async (body) => {
-    if (body.mfa_required) { setTicket(body.mfa_token); return; }
-    setSession(body); await reload(); go(nextPage(query), { replace: true });
+    if (body.link_required) { setLink(body); setForm({ ...form, password: "" }); return; }
+    if (body.mfa_required) { setLink(null); setTicket(body.mfa_token); return; }
+    setSignedIn(true); await reload(); go(nextPage(query), { replace: true });
   };
   useEffect(() => { if (me && !me.is_demo) go(nextPage(query), { replace: true }); }, []); // eslint-disable-line
 
   if (ticket) return (<Box title="Enter your code"><form onSubmit={(e) => { e.preventDefault(); act.run(async () => { await enter(await call("/auth/mfa/login", { method: "POST", body: { mfa_token: ticket, code } })); }); }}>
     <Field label="Code from your authenticator app" hint="You can use a recovery code instead." value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" required minLength={6} autoFocus />
     <Outcome of={act} /><div className="row"><button className="btn" disabled={act.busy}>{act.busy ? "Checking" : "Sign in"}</button><button type="button" className="linkish" onClick={() => { setTicket(null); act.clear(); }}>Start again</button></div></form></Box>);
+
+  if (link) return (<Box title="Link your Google account">{link.password_set ? <form onSubmit={(e) => { e.preventDefault(); act.run(async () => { await enter(await call("/auth/google/link", { method: "POST", body: { link_token: link.link_token, password: form.password } })); }); }}>
+    <p>{link.email} already has a QuantumGuard account with a password. Enter that password once. After that, Google opens the account.</p>
+    <Field label="QuantumGuard password" type="password" value={form.password} onChange={set("password")} autoComplete="current-password" required autoFocus />
+    <Outcome of={act} /><div className="row"><button className="btn" disabled={act.busy}>{act.busy ? "Checking" : "Link and sign in"}</button><button type="button" className="linkish" onClick={() => { setLink(null); act.clear(); }}>Start again</button></div><p style={{ marginTop: "1.5rem" }}><Link to="/forgot-password">Forgot your password?</Link></p></form>
+    : <p>{link.email} already has an account that this Google account may not open. Write to support@quantumguard.site.</p>}</Box>);
 
   const to = query.get("next") ? `?next=${encodeURIComponent(nextPage(query))}` : "";
   return (<Box title={register ? "Create your account" : "Sign in"}>
@@ -51,7 +59,7 @@ export function Reset() {
   const token = useToken(), act = useAction(); const [password, setPassword] = useState("");
   useEffect(() => { window.history.replaceState(null, "", window.location.pathname); }, []);
   if (!token) return <Box title="This link is incomplete"><p>Open the link from the e-mail again, or ask for a new one.</p><Link className="btn" to="/forgot-password">Ask for a new link</Link></Box>;
-  return (<Box title="Choose a new password">{act.done ? <><Outcome of={act} /><Link className="btn" to="/sign-in">Sign in</Link></> : <form onSubmit={(e) => { e.preventDefault(); act.run(async () => { const r = await call("/auth/reset-password", { method: "POST", body: { token, password } }); setSession(null); return r; }); }}>
+  return (<Box title="Choose a new password">{act.done ? <><Outcome of={act} /><Link className="btn" to="/sign-in">Sign in</Link></> : <form onSubmit={(e) => { e.preventDefault(); act.run(async () => { const r = await call("/auth/reset-password", { method: "POST", body: { token, password } }); setSignedIn(false); return r; }); }}>
     <Field label="New password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" minLength={8} required hint="At least 8 characters. This signs you out everywhere else." /><Outcome of={act} /><button className="btn" disabled={act.busy}>{act.busy ? "Saving" : "Save password"}</button></form>}</Box>);
 }
 
@@ -73,5 +81,5 @@ export function Demo() {
   return (<div className="page"><div className="wrap"><h1>See it with sample data</h1><p className="lead">The demo opens a read-only dashboard for a made-up company.</p>
     <div className="prose"><p>The findings are real scanner output. The two applications are small samples that we wrote with outdated cryptography on purpose. They belong to no customer. Look at the comparison between the two scans of the web shop to see two problems being fixed.</p>
       {me && !me.is_demo && <div className="note warn"><p>You are signed in. Opening the demo signs you out of your own account in this browser.</p></div>}<Outcome of={act} />
-      <button className="btn" disabled={act.busy} onClick={() => act.run(async () => { setSession(await call("/demo/session", { method: "POST" })); await reload(); go("/app"); })}>{act.busy ? "Opening. This can take a minute if the service was asleep" : "Open the demo"}</button></div></div></div>);
+      <button className="btn" disabled={act.busy} onClick={() => act.run(async () => { await call("/demo/session", { method: "POST" }); setSignedIn(true); await reload(); go("/app"); })}>{act.busy ? "Opening. This can take a minute if the service was asleep" : "Open the demo"}</button></div></div></div>);
 }

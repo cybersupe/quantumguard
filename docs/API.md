@@ -17,32 +17,37 @@ Send a token as `Authorization: Bearer <token>`, or an organization key as `X-AP
 | DELETE | `/assets/{asset_id}` | Remove an asset | Organization permission `scan:run` |  |
 | PATCH | `/assets/{asset_id}` | Change name, importance or schedule | Organization permission `scan:run` | `name`? `importance`? `schedule`? |
 | POST | `/assets/{asset_id}/verify` | Check the proof of control | Organization permission `scan:run` |  |
-| POST | `/auth/change-password` | Change the password and end other sessions | Signed in | `current_password` `new_password` |
+| POST | `/auth/change-password` | Change the password and end other sessions | Signed in | `current_password`? `new_password` |
 | POST | `/auth/delete-account` | Delete the account, its private scans, and any organization where it is the only member. Scans it made for an organization that goes on stay there, without its name. | Signed in | `password`? `confirm` |
 | GET | `/auth/export` | Download own data | Signed in |  |
 | POST | `/auth/forgot-password` | Ask for a reset link | Anyone | `email` |
-| POST | `/auth/google` | Exchange a Google (Firebase) ID token for a QuantumGuard session on the same account system. | Anyone | `id_token` |
+| POST | `/auth/google` | Exchange a Google (Firebase) ID token for a session. | Anyone | `id_token` |
+| POST | `/auth/google/link` | Link Google to an account that has a password | Anyone | `password`? `link_token` |
+| POST | `/auth/google/unlink` | Remove the Google link | Signed in |  |
 | GET | `/auth/history` | Own scan scores | Signed in |  |
 | POST | `/auth/import-history` | Bring over scores that Google sign-ins used to keep in Firestore. Works once, and only into your own list. | Signed in | `scans` |
 | POST | `/auth/login` | Sign in with a password | Anyone | `email` `password` |
-| POST | `/auth/logout-all` | Sign out everywhere, including any stolen token. | Signed in |  |
+| POST | `/auth/logout` | End this session | Signed in |  |
+| POST | `/auth/logout-all` | End every session | Signed in |  |
 | GET | `/auth/me` | Who is signed in | Signed in |  |
-| POST | `/auth/mfa/disable` | Turn it off | Signed in | `code` |
+| POST | `/auth/mfa/disable` | Turn it off | Signed in | `password`? `code` |
 | POST | `/auth/mfa/enable` | Turn it on with a first code | Signed in | `code` |
 | POST | `/auth/mfa/login` | Second step of signing in | Anyone | `code` `mfa_token` |
 | POST | `/auth/mfa/setup` | Start two-step sign-in | Signed in | `password`? |
 | PATCH | `/auth/profile` | Change name or e-mail alerts | Signed in | `name`? `email_alerts`? |
-| POST | `/auth/refresh` | Get a fresh token | Signed in |  |
+| POST | `/auth/reauth` | Confirm who you are before a sensitive step | Signed in | `password`? `id_token`? `code`? |
 | POST | `/auth/register` | Create an account | Anyone | `email` `password` `name`? |
 | POST | `/auth/resend-verification` | Send the confirmation again | Signed in |  |
 | POST | `/auth/reset-password` | Set a new password with the link | Anyone | `token` `password` |
+| GET | `/auth/sessions` | Signed-in devices | Signed in |  |
+| DELETE | `/auth/sessions/{session_id}` | Sign one device out | Signed in |  |
 | POST | `/auth/verify-email` | Confirm an address | Signed in | `token` |
 | GET | `/badge/{owner}/{repo}` | Score badge as SVG | Anyone |  |
-| POST | `/billing-info` | Plan, next billing date and usage for the billing page. | Signed in with password or Google | `session_id`? |
+| POST | `/billing-info` | Plan, next billing date and usage for the billing page. | Signed in | `session_id`? |
 | POST | `/check-agility` | How easily can the cryptography be changed? | Anyone. Token or `X-API-Key` raises the limit | `github_url` `github_token`? |
 | POST | `/contact` | Send a contact or demo request | Anyone | `topic` `name` `email` `company`? `message`? `website`? |
-| POST | `/create-checkout-session` | Start a payment. Off during the beta | Signed in with password or Google | `session_id`? |
-| POST | `/customer-portal` | Stripe customer pages | Signed in with password or Google | `session_id`? |
+| POST | `/create-checkout-session` | Start a payment. Off during the beta | Signed in | `session_id`? |
+| POST | `/customer-portal` | Stripe customer pages | Signed in | `session_id`? |
 | POST | `/demo/session` | Open the read-only demo | Anyone |  |
 | POST | `/export-cbom` | CBOM of a repository | Anyone. Token or `X-API-Key` raises the limit | `github_url` `github_token`? |
 | POST | `/export-cbom-zip` | CBOM of a ZIP file | Anyone. Token or `X-API-Key` raises the limit | `file` |
@@ -75,7 +80,7 @@ Send a token as `Authorization: Bearer <token>`, or an organization key as `X-AP
 | POST | `/public-scan-zip` | Scan an uploaded ZIP file | Anyone. Token or `X-API-Key` raises the limit | `file` |
 | POST | `/rate` | Rate a scan | Anyone. Token or `X-API-Key` raises the limit | `scan_id`? `rating` `comment`? |
 | GET | `/ratings/summary` | Average rating | Anyone |  |
-| POST | `/refresh-plan` | Confirm the plan with Stripe after checkout, without waiting for the webhook. | Signed in with password or Google | `session_id`? |
+| POST | `/refresh-plan` | Confirm the plan with Stripe after checkout, without waiting for the webhook. | Signed in | `session_id`? |
 | POST | `/scan` | Scan a directory on the server (self-hosted installs only). | Only on your own server, with `LOCAL_SCAN_ROOT` | `directory` |
 | POST | `/scan-dependencies` | Flag quantum-vulnerable libraries in package manifests, plus a code scan. | Anyone. Token or `X-API-Key` raises the limit | `github_url` `github_token`? |
 | POST | `/scan-github` | Scan a GitHub repository | Anyone. Token or `X-API-Key` raises the limit | `github_url` `github_token`? |

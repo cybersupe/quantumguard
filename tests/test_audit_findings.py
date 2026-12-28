@@ -124,7 +124,7 @@ def test_the_column_version_3_reads_never_matches_while_two_step_is_on(client, t
     assert client.post("/auth/login", json={"email": two_step.email, "password": "changed while it is on"}).json()["mfa_required"]
     with pytest.raises(psycopg2.errors.CheckViolation), api.db_cursor() as cur:               # and the database insists
         cur.execute("UPDATE users SET hashed_password = mfa_password_hash WHERE id = %s", (two_step.id,))
-    assert two_step.call("POST", "/auth/mfa/disable", json={"code": code_for(two_step.secret, 1)}).status_code == 200
+    assert two_step.call("POST", "/auth/mfa/disable", json={"code": code_for(two_step.secret, 1), "password": "changed while it is on"}).status_code == 200
     assert "access_token" in client.post("/auth/login", json={"email": two_step.email, "password": "changed while it is on"}).json()
 
 

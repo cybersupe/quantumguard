@@ -9,14 +9,17 @@ import struct
 import time
 from urllib.parse import quote
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, MultiFernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from core import tokens
 
-def _box() -> Fernet:
-    key = HKDF(hashes.SHA256(), 32, None, b"quantumguard totp v1").derive(os.environ["JWT_SECRET_KEY"].encode())
-    return Fernet(base64.urlsafe_b64encode(key))
+
+def _box() -> MultiFernet:
+    """Seals with the newest key and still opens what the previous key sealed. See core/tokens.py."""
+    return MultiFernet([Fernet(base64.urlsafe_b64encode(HKDF(hashes.SHA256(), 32, None, b"quantumguard totp v1").derive(key.encode())))
+                        for key in tokens.keys().values()])
 
 
 def new_secret() -> str:
@@ -29,6 +32,11 @@ def seal(secret: str) -> str:
 
 def unseal(sealed: str) -> str:
     return _box().decrypt(sealed.encode()).decode()
+
+
+def reseal(sealed: str) -> str:
+    """The same secret, sealed with the newest key."""
+    return _box().rotate(sealed.encode()).decode()
 
 
 def uri(secret: str, email: str) -> str:

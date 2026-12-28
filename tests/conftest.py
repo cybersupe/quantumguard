@@ -1,6 +1,7 @@
 """Test setup. Database tests need TEST_DATABASE_URL; CI fails if they are skipped."""
 
 import os
+import time
 import uuid
 
 import pytest
@@ -31,7 +32,6 @@ def client():
 def fresh_limits():
     api.limiter.reset()
     api._badge_cache.clear()
-    api._plan_cache.clear()
 
 
 class Person:
@@ -70,3 +70,25 @@ def org(client, person):
         assert answer.status_code == 200, answer.text
         api.limiter.reset()
     return people
+
+
+@pytest.fixture
+def google(client, monkeypatch):
+    """A stand-in for Firebase, which checks Google's tokens. `subject` is the Google account."""
+    claims = {}
+
+    class Fake:
+        @staticmethod
+        def verify_id_token(token, check_revoked=False):
+            if token != "good":
+                raise ValueError
+            return claims
+    monkeypatch.setattr(api, "_firebase_auth", True)
+    monkeypatch.setattr(api, "fb_auth", Fake)
+
+    def sign_in(email, verified=True, token="good", subject=None, provider="google.com", age=5, path="/auth/google", call=client.request, **more):
+        claims.clear()
+        claims.update(uid="g1", email=email, email_verified=verified, name="G User", auth_time=time.time() - age,
+                      firebase={"sign_in_provider": provider, "identities": {"google.com": [subject or f"google-{email}"]}})
+        return call("POST", path, json={"id_token": token, **more})
+    return sign_in
