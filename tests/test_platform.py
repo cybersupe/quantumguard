@@ -463,7 +463,7 @@ def test_dropped_connections_are_replaced(client):
 def test_uptime_checks_do_not_wake_the_database(client, monkeypatch):
     monkeypatch.setattr(api, "_db_seen", 0.0)
     assert client.get("/health").json()["db"] == "postgresql"
-    monkeypatch.setattr(api, "db_cursor", lambda: (_ for _ in ()).throw(AssertionError("asked again")))
+    monkeypatch.setattr(api, "system_cursor", lambda: (_ for _ in ()).throw(AssertionError("asked again")))
     assert client.get("/health").status_code == 200
     monkeypatch.setattr(api, "_db_seen", 0.0)
     assert client.get("/health").status_code == 503

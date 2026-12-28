@@ -8,7 +8,7 @@ from fastapi import BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import api
-from api import app, audit, db_cursor, get_current_user, limiter, require
+from api import app, audit, db_cursor, get_current_user, limiter, require, system_cursor
 from core import mailer, sessions
 from core.rbac import Perm
 from services.accounts import need_db, not_demo
@@ -40,7 +40,7 @@ class NewOwner(BaseModel):
 def contact(request: Request, body: ContactBody, tasks: BackgroundTasks):
     need_db()
     if not body.website:
-        with db_cursor() as cur:
+        with system_cursor() as cur:
             cur.execute("INSERT INTO leads (id, topic, name, email, company, message) VALUES (%s, %s, %s, %s, %s, %s)",
                         (str(uuid.uuid4()), body.topic, body.name.strip(), body.email.lower().strip(), body.company.strip(), body.message.strip()))
         inbox = os.getenv("SALES_EMAIL", "")
@@ -65,7 +65,7 @@ def platform_admin(user: dict = Depends(get_current_user)) -> dict:
 
 @app.get("/admin/summary", tags=["Admin"])
 def admin_summary(admin: dict = Depends(platform_admin)):
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         cur.execute("""SELECT (SELECT COUNT(*) FROM users WHERE NOT is_demo) AS users, (SELECT COUNT(*) FROM users WHERE created_at > NOW() - INTERVAL '30 days' AND NOT is_demo) AS new_users,
                               (SELECT COUNT(*) FROM organizations) AS organizations, (SELECT COUNT(*) FROM scan_history WHERE created_at > NOW() - INTERVAL '30 days') AS scans_30_days,
                               (SELECT COUNT(*) FROM assets WHERE schedule <> 'off') AS monitored, (SELECT pg_size_pretty(pg_database_size(current_database()))) AS database_size""")
@@ -74,14 +74,14 @@ def admin_summary(admin: dict = Depends(platform_admin)):
 
 @app.get("/admin/leads", tags=["Admin"])
 def admin_leads(admin: dict = Depends(platform_admin)):
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         cur.execute("SELECT * FROM leads ORDER BY status = 'new' DESC, created_at DESC LIMIT 200")
         return {"leads": [dict(r) for r in cur.fetchall()]}
 
 
 @app.patch("/admin/leads/{lead_id}", tags=["Admin"])
 def admin_change_lead(request: Request, lead_id: str, body: LeadChange, admin: dict = Depends(platform_admin)):
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         cur.execute("UPDATE leads SET status = %s WHERE id = %s", (body.status, lead_id))
         if not cur.rowcount:
             raise HTTPException(status_code=404, detail="Request not found.")
@@ -142,7 +142,7 @@ def cancel_invitation(request: Request, invitation_id: str, ctx: dict = Depends(
 
 def seed_demo() -> str:
     from core.archive import safe_extract  # noqa: F401  (same process, same scanner as real scans)
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(727275)")
         cur.execute("SELECT id FROM users WHERE email = %s", (DEMO_EMAIL,))
         row = cur.fetchone()

@@ -717,12 +717,15 @@ def scan_file(filepath: str, display_path: Optional[str] = None, settings: Optio
 
     # ── Regex scan ───────────────────────────────────────────
     doc_lines = _docstring_lines(code) if ext == ".py" else set()
-    flow     = flow or {}
+    flow     = {} if flow is None else flow
     followed = flow.get("values", {}).get(filepath, {})         # calls whose algorithm name was worked out
     elsewhere = flow.get("chosen", {}).get(filepath, set()) | flow.get("unused", {}).get(filepath, set())
     todo = [(n, part, text) for n, text in enumerate(lines, start=1) for part in pieces(text)]
     todo += [(n, call, None) for n, calls in followed.items() for call in calls if n <= len(lines)]
+    matched  = flow.setdefault("matched", {})        # code repeats itself: remember which rules can match a line, for this scan only
     for line_no, line, full in todo:
+        if not line or line.isspace():
+            continue
         worked_out = line if full is None else None
         full       = line if full is None else full
         is_comment = not worked_out and (line_no in doc_lines or _is_comment_line(full, ext))
@@ -734,6 +737,14 @@ def scan_file(filepath: str, display_path: Optional[str] = None, settings: Optio
         code_only  = mask_prose(line)
         whole      = line if worked_out or is_comment or len(full) > MAX_LINE_LENGTH else _joined([line, *lines[line_no:line_no + 3]], 0)
         whole_only = mask_prose(whole)
+        rules = matched.get((line, whole))
+        if rules is None:
+            rules = [rule for rule in COMPILED_PATTERNS if any(
+                p.search(code_only if name_only else line) or (whole is not line and p.search(whole_only if name_only else whole)) for p, name_only in rule[2])]
+            if len(matched) < 50_000:
+                matched[line, whole] = rules
+        if not rules:
+            continue
 
         # Get surrounding context for classification
         ctx_start = max(0, line_no - 4)
@@ -745,7 +756,7 @@ def scan_file(filepath: str, display_path: Optional[str] = None, settings: Optio
         # Check if this line number is a sensitive use of a tracked variable
         used_sensitively = any(line_no in lnos for lnos in sensitive_uses.values())
 
-        for vuln_name, vuln_data, patterns in COMPILED_PATTERNS:
+        for vuln_name, vuln_data, patterns in rules:
             # WEAK_RANDOM gates
             if vuln_name == "WEAK_RANDOM":
                 if usage_ctx == "ui":

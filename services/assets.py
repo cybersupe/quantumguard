@@ -12,7 +12,7 @@ from fastapi import Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import api
-from api import app, audit, db_cursor, get_current_user, limiter, require
+from api import app, audit, db_cursor, system_cursor, get_current_user, limiter, require
 from core import mailer
 from core.netguard import BlockedTarget, normalize_domain, parse_github_url
 from core.rbac import Perm
@@ -192,7 +192,7 @@ def _check(asset: dict) -> None:
         result, accepted = api.scan_repository(f"https://github.com/{asset['target']}")
         report, score, count = code_report(result, accepted), result["quantum_readiness_score"], result["total_findings"]
     key, scan_id = target_key(kind, asset["target"]), str(uuid.uuid4())
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         cur.execute("SELECT report FROM scan_history WHERE org_id = %s AND target_key = %s AND report IS NOT NULL ORDER BY created_at DESC LIMIT 1", (asset["org_id"], key))
         previous = cur.fetchone()
         cur.execute("""INSERT INTO scan_history (id, user_email, target, score, findings, scan_type, org_id, target_key, asset_id, report)
@@ -215,7 +215,7 @@ def run_due(limit: int = 5) -> int:
     """Check the assets that are due. Safe on several servers: each row is claimed once."""
     done = 0
     while done < limit:
-        with db_cursor() as cur:
+        with system_cursor() as cur:
             cur.execute("""UPDATE assets SET next_run_at = NOW() + CASE schedule WHEN 'daily' THEN INTERVAL '1 day' ELSE INTERVAL '7 days' END
                            WHERE id = (SELECT id FROM assets WHERE schedule <> 'off' AND verified_at IS NOT NULL AND next_run_at <= NOW()
                                        ORDER BY next_run_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""")
@@ -228,17 +228,18 @@ def run_due(limit: int = 5) -> int:
         except Exception as exc:
             message = api.friendly_error(str(getattr(exc, "detail", exc))) if isinstance(exc, (HTTPException, BlockedTarget, api.TLSCheckError)) else "The check failed. We will try again next time."
             logger.warning("monitor check failed: %s", type(exc).__name__)
-            with db_cursor() as cur:
+            with system_cursor() as cur:
                 cur.execute("UPDATE assets SET last_error = %s WHERE id = %s", (message[:300], asset["id"]))
     return done
 
 
 def tidy() -> None:
     days = int(os.getenv("SCAN_RETENTION_DAYS", "365"))
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         cur.execute("DELETE FROM scan_history WHERE created_at < NOW() - make_interval(days => %s)", (days,))
         cur.execute("DELETE FROM sessions WHERE COALESCE(ended_at, expires_at) < NOW() - INTERVAL '30 days'")
         cur.execute("DELETE FROM auth_failures WHERE since < NOW() - INTERVAL '1 day'")
+        cur.execute("DELETE FROM rate_limits WHERE expires_at < NOW()")
         cur.execute("DELETE FROM email_tokens WHERE expires_at < NOW() - INTERVAL '7 days'")
         cur.execute("DELETE FROM notifications WHERE created_at < NOW() - INTERVAL '180 days'")
 

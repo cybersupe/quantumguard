@@ -1,0 +1,8 @@
+[run]
+source = api,core,services,scanner
+branch = True
+concurrency = thread
+[report]
+show_missing = False
+skip_covered = False
+precision = 1

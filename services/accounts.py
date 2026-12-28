@@ -12,7 +12,7 @@ from fastapi import BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import api
-from api import app, audit, db_cursor, get_current_user, limiter
+from api import app, audit, get_current_user, limiter, system_cursor as db_cursor      # accounts are above tenants
 from core import mailer, sessions, tokens, totp
 from core.migrations import LOCKED_HASH
 

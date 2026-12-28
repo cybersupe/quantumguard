@@ -9,3 +9,4 @@ reports/
 .claude/
 *service-account*.json
 *adminsdk*.json
+.coverage

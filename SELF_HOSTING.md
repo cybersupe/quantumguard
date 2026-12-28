@@ -39,7 +39,8 @@ cd quantumguard
 # Install Python dependencies
 pip install -r requirements.txt
 
-# Start the backend server
+# Start the backend server. Without a database it runs only for trying things out
+export ENVIRONMENT=development JWT_SECRET_KEY="$(openssl rand -hex 32)"
 uvicorn api:app --host 0.0.0.0 --port 8000
 
 # Optional: run in background
@@ -104,7 +105,7 @@ docker compose up -d --build
 curl http://localhost:8000/health
 ```
 
-This starts PostgreSQL, Redis and the API on localhost only. Put an HTTPS reverse proxy in front.
+This starts PostgreSQL, Redis and the API on localhost only. It runs with `ENVIRONMENT=development`, for trying it out on this computer. For real use, remove that line, put an HTTPS reverse proxy in front, set `CORS_ORIGINS` and `FRONTEND_URL` to your `https://` address, and serve the site and the API under one domain, or browsers will not send the session cookie.
 
 ---
 

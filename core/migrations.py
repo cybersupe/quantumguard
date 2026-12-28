@@ -145,20 +145,92 @@ MIGRATIONS = [
             environment TEXT NOT NULL CHECK (environment IN ('production', 'staging', 'development', 'test'))
         );
     """),
+    ("2026-12-28-rate-limits", """
+        CREATE UNLOGGED TABLE rate_limits (          -- counters only: losing them in a crash just resets the limits
+            key        TEXT PRIMARY KEY,
+            hits       INTEGER NOT NULL,
+            expires_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE INDEX idx_rate_limits_expires ON rate_limits (expires_at);
+    """),
+    # Requests work with the role below, which sees only rows of the signed-in person and their organization, even if a
+    # query forgets to ask for that. The tables' owner is not restricted, so version 3 and backups keep working.
+    ("2026-12-28-tenant-isolation", """
+        CREATE FUNCTION qg_user() RETURNS TEXT LANGUAGE sql STABLE AS $$ SELECT NULLIF(current_setting('app.user_id', TRUE), '') $$;
+        CREATE FUNCTION qg_orgs() RETURNS SETOF TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+            SELECT org_id FROM org_members WHERE user_id = qg_user()
+            UNION SELECT id FROM organizations WHERE owner_id = qg_user()
+            UNION SELECT current_setting('app.org_id', TRUE) WHERE NULLIF(current_setting('app.org_id', TRUE), '') IS NOT NULL $$;
+        CREATE FUNCTION qg_people() RETURNS SETOF TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+            SELECT qg_user()
+            UNION SELECT user_id FROM org_members WHERE org_id IN (SELECT qg_orgs())
+            UNION SELECT actor_id FROM audit_log WHERE org_id IN (SELECT qg_orgs()) $$;
+
+        ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY tenant ON users TO quantumguard_tenant USING (id IN (SELECT qg_people()));
+        ALTER TABLE scan_history ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY tenant ON scan_history TO quantumguard_tenant USING ((org_id IS NULL AND user_id = qg_user()) OR org_id IN (SELECT qg_orgs()));
+        ALTER TABLE organizations ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY tenant ON organizations TO quantumguard_tenant USING (id IN (SELECT qg_orgs()));
+        ALTER TABLE notification_reads ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY tenant ON notification_reads TO quantumguard_tenant USING (user_id = qg_user());
+        DO $$ DECLARE t TEXT; BEGIN
+            FOREACH t IN ARRAY ARRAY['org_members', 'org_invitations', 'api_keys', 'assets', 'plan_tasks', 'notifications', 'audit_log'] LOOP
+                EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+                EXECUTE format('CREATE POLICY tenant ON %I TO quantumguard_tenant USING (org_id IN (SELECT qg_orgs()))', t);
+            END LOOP;
+        END $$;
+    """),
 ]
 
+TENANT_ROLE = "quantumguard_tenant"
+NEEDS_ROLE = {"2026-12-28-tenant-isolation"}
+# What requests may touch at all. Everything else (sessions, identities, tokens, leads...) is out of their reach.
+GRANTS = f"""
+    GRANT USAGE ON SCHEMA public TO {TENANT_ROLE};
+    GRANT SELECT (id, email, name, plan, scan_count, created_at) ON users TO {TENANT_ROLE};
+    GRANT SELECT, UPDATE ON organizations TO {TENANT_ROLE};
+    GRANT SELECT ON audit_log TO {TENANT_ROLE};
+    GRANT SELECT, INSERT, UPDATE, DELETE ON scan_history, org_members, org_invitations, api_keys, assets, plan_tasks, notifications, notification_reads TO {TENANT_ROLE};
+    GRANT USAGE ON SEQUENCE notifications_id_seq TO {TENANT_ROLE};
+"""
 
-def migrate(conn) -> list[str]:
-    """Apply what is missing, each in the caller's transaction. Safe with several servers starting."""
+
+def tenant_role(cur) -> bool:
+    """Create the restricted role if it is missing. Roles belong to the server, not the database, so a restored
+    backup may lack it. False if this database account may not create roles."""
+    import psycopg2
+    cur.execute("SAVEPOINT tenant_role")
+    try:
+        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (TENANT_ROLE,))
+        if not cur.fetchone():
+            cur.execute(f"CREATE ROLE {TENANT_ROLE} NOLOGIN NOBYPASSRLS")
+        cur.execute("SELECT pg_has_role(current_user, %s, 'USAGE') AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)", (TENANT_ROLE,))
+        if not cur.fetchone()[0]:
+            cur.execute(f"GRANT {TENANT_ROLE} TO CURRENT_USER")
+        cur.execute(f"SET LOCAL ROLE {TENANT_ROLE}; RESET ROLE")
+    except (psycopg2.errors.InsufficientPrivilege, psycopg2.errors.UniqueViolation, psycopg2.errors.DuplicateObject):
+        cur.execute("ROLLBACK TO SAVEPOINT tenant_role")
+        return False
+    cur.execute("RELEASE SAVEPOINT tenant_role")
+    return True
+
+
+def migrate(conn) -> tuple[list[str], bool]:
+    """Apply what is missing, each in the caller's transaction. Safe with several servers starting.
+    Returns what was applied, and whether the database itself keeps tenants apart."""
     applied = []
     with conn.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(727274)")
         cur.execute("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
         cur.execute("SELECT name FROM schema_migrations")
         done = {row[0] for row in cur.fetchall()}
+        isolated = tenant_role(cur)
         for name, sql in MIGRATIONS:
-            if name not in done:
+            if name not in done and (isolated or name not in NEEDS_ROLE):
                 cur.execute(sql)
                 cur.execute("INSERT INTO schema_migrations (name) VALUES (%s)", (name,))
                 applied.append(name)
-    return applied
+        if isolated:
+            cur.execute(GRANTS)         # at every start, because backups are restored without grants
+    return applied, isolated

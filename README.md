@@ -162,7 +162,7 @@ Details: [docs/DEVELOPER.md](docs/DEVELOPER.md).
 
 ```bash
 pip install -r requirements.txt
-export DATABASE_URL=postgresql://localhost/quantumguard JWT_SECRET_KEY="$(openssl rand -hex 32)"
+export ENVIRONMENT=development DATABASE_URL=postgresql://localhost/quantumguard JWT_SECRET_KEY="$(openssl rand -hex 32)"
 uvicorn api:app --port 8000
 
 cd dashboard && npm ci
@@ -173,7 +173,7 @@ Or copy `.env.example` to `.env` and run `docker compose up`. More: [docs/DEVELO
 
 ## Documents
 
-[User guide](docs/USER-GUIDE.md), [developer guide](docs/DEVELOPER.md), [API](docs/API.md), [accuracy](docs/ACCURACY.md), [deployment](docs/DEPLOYMENT.md), [audit fixes](docs/AUDIT-FIXES.md), [readiness and known issues](docs/READINESS.md), [roadmap](docs/ROADMAP.md), [changes](CHANGELOG.md)
+[User guide](docs/USER-GUIDE.md), [developer guide](docs/DEVELOPER.md), [API](docs/API.md), [accuracy](docs/ACCURACY.md), [deployment](docs/DEPLOYMENT.md), [staging](docs/STAGING.md), [key rotation](docs/KEY-ROTATION.md), [incidents](docs/INCIDENT-RESPONSE.md), [audit fixes](docs/AUDIT-FIXES.md), [readiness and known issues](docs/READINESS.md), [roadmap](docs/ROADMAP.md), [changes](CHANGELOG.md)
 
 ---
 

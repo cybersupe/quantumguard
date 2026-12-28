@@ -87,9 +87,20 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:5432/qg
         run: |
-          python -m pytest -q -rs | tee pytest.log
+          python -m coverage run -m pytest -q -rs | tee pytest.log
           test "${PIPESTATUS[0]}" -eq 0
           if grep -q " skipped" pytest.log; then echo "Skipped tests are not allowed in CI"; exit 1; fi
+
+      - name: Test coverage
+        run: python -m coverage report --fail-under=78
+
+      - name: The audit's weaknesses, tried again
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:5432/qg
+        run: python tests/audit_probe.py
+
+      - name: Credentials in the whole history
+        run: python ops/secret_scan.py
 
       - name: Audit Python dependencies
         run: pip-audit -r requirements.txt
@@ -129,6 +140,12 @@ jobs:
           python tests/e2e/serve.py "$PWD/dashboard/build" &
           sleep 8
           python tests/e2e/journey.py /tmp/shots
+          python ops/check_deployment.py http://127.0.0.1:3999 http://127.0.0.1:8099 test
+      - name: Back up that database and prove the copy
+        run: |
+          pg() { docker run --rm --network host -v "$PWD:/w" -w /w "$@"; }
+          pg postgres:17-alpine psql postgresql://postgres@127.0.0.1:5432/e2e -c "CREATE DATABASE scratch"
+          pg -e DATABASE_URL=postgresql://postgres@127.0.0.1:5432/e2e -e SCRATCH_URL=postgresql://postgres@127.0.0.1:5432/scratch postgres:17-alpine sh ops/backup.sh /tmp/backup
       - if: always()
         uses: actions/upload-artifact@v4
         with: {name: screenshots, path: /tmp/shots}

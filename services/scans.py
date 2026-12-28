@@ -22,8 +22,9 @@ def scope(user: dict) -> tuple[str, dict]:
     return "((s.user_id = %(user)s AND s.org_id IS NULL) OR s.org_id = %(org)s)", {"user": user["id"], "org": org_id}
 
 
-def get_scan(cur, user: dict, scan_id: str) -> dict:
-    where, args = scope(user)
+def get_scan(cur, seen: tuple, scan_id: str) -> dict:
+    """`seen` is scope(user), worked out before the cursor is opened: one request, one connection at a time."""
+    where, args = seen
     cur.execute(f"SELECT s.*, u.name AS user_name FROM scan_history s LEFT JOIN users u ON u.id = s.user_id WHERE s.id = %(id)s AND {where}", {**args, "id": scan_id})
     row = cur.fetchone()
     if not row:
@@ -31,9 +32,9 @@ def get_scan(cur, user: dict, scan_id: str) -> dict:
     return dict(row)
 
 
-def latest(cur, user: dict) -> list[dict]:
+def latest(cur, seen: tuple) -> list[dict]:
     """The newest saved report for each target."""
-    where, args = scope(user)
+    where, args = seen
     cur.execute(f"""SELECT DISTINCT ON (s.target_key) s.id, s.target, s.target_key, s.scan_type, s.score, s.findings, s.created_at, s.report
                     FROM scan_history s WHERE {where} AND s.report IS NOT NULL ORDER BY s.target_key, s.created_at DESC LIMIT 500""", args)
     return [dict(r) for r in cur.fetchall()]
@@ -62,9 +63,10 @@ def list_scans(user: dict = Depends(get_current_user), limit: int = Query(50, ge
 @app.get("/scans/{scan_id}", tags=["Scans"])
 def read_scan(scan_id: str, user: dict = Depends(get_current_user)):
     need_db()
+    seen = scope(user)
     with db_cursor() as cur:
-        scan = get_scan(cur, user, scan_id)
-        where, args = scope(user)
+        scan = get_scan(cur, seen, scan_id)
+        where, args = seen
         cur.execute(f"""SELECT s.id, s.score, s.created_at FROM scan_history s WHERE {where} AND s.target_key = %(key)s
                         AND s.report IS NOT NULL AND s.id <> %(id)s ORDER BY s.created_at DESC LIMIT 20""", {**args, "key": scan["target_key"], "id": scan_id})
         others = [dict(r) for r in cur.fetchall()]
@@ -74,8 +76,9 @@ def read_scan(scan_id: str, user: dict = Depends(get_current_user)):
 @app.get("/scans/{scan_id}/compare/{older_id}", tags=["Scans"])
 def compare_scans(scan_id: str, older_id: str, user: dict = Depends(get_current_user)):
     need_db()
+    seen = scope(user)
     with db_cursor() as cur:
-        new, old = get_scan(cur, user, scan_id), get_scan(cur, user, older_id)
+        new, old = get_scan(cur, seen, scan_id), get_scan(cur, seen, older_id)
     if not new["report"] or not old["report"]:
         raise HTTPException(status_code=409, detail="One of these scans was made before reports were saved, so it cannot be compared.")
     if new["target_key"] != old["target_key"]:
@@ -87,8 +90,9 @@ def compare_scans(scan_id: str, older_id: str, user: dict = Depends(get_current_
 @app.get("/scans/{scan_id}/cbom", tags=["Scans"])
 def scan_cbom(scan_id: str, user: dict = Depends(get_current_user)):
     need_db()
+    seen = scope(user)
     with db_cursor() as cur:
-        scan = get_scan(cur, user, scan_id)
+        scan = get_scan(cur, seen, scan_id)
     report = scan["report"]
     if not report or report["type"] != "code":
         raise HTTPException(status_code=409, detail="A CBOM can be made from a saved code scan.")
@@ -100,9 +104,9 @@ def scan_cbom(scan_id: str, user: dict = Depends(get_current_user)):
 @limiter.limit("60/hour")
 def delete_scan(request: Request, scan_id: str, user: dict = Depends(get_current_user)):
     need_db(), not_demo(user)
+    seen, org = scope(user), db_get_membership(user["id"])
     with db_cursor() as cur:
-        scan = get_scan(cur, user, scan_id)
-        org = db_get_membership(user["id"])
+        scan = get_scan(cur, seen, scan_id)
         if scan["user_id"] != user["id"] and not (org and org["id"] == scan["org_id"] and can(org["role"], Perm.MEMBER_REMOVE)):
             raise HTTPException(status_code=403, detail="Only the person who ran it, or an admin, can delete this scan.")
         cur.execute("DELETE FROM scan_history WHERE id = %s", (scan_id,))
@@ -119,8 +123,9 @@ def email_scan(request: Request, scan_id: str, user: dict = Depends(get_current_
         raise HTTPException(status_code=503, detail="E-mail is not set up yet. Download the report instead.")
     if not user.get("email_verified_at"):
         raise HTTPException(status_code=403, detail="Confirm your e-mail address first.")
+    seen = scope(user)
     with db_cursor() as cur:
-        scan = get_scan(cur, user, scan_id)
+        scan = get_scan(cur, seen, scan_id)
     counts = Counter(f["vulnerability"] for f in (scan["report"] or {}).get("findings", []) if f.get("confidence") != "LOW")
     lines = [f"Target: {scan['target']}", f"Score: {scan['score']} out of 100. A high score means few rules matched; it is not proof of safety.",
              "Found: " + (", ".join(f"{name} ({n})" for name, n in counts.most_common(12)) or "no high or medium confidence matches") + "."]
@@ -138,9 +143,10 @@ def _real(report: dict) -> list:
 def overview(user: dict = Depends(get_current_user)):
     need_db()
     org = db_get_membership(user["id"])
+    seen = scope(user)
     with db_cursor() as cur:
-        rows = latest(cur, user)
-        where, args = scope(user)
+        rows = latest(cur, seen)
+        where, args = seen
         cur.execute(f"""SELECT date_trunc('day', s.created_at)::date AS day, ROUND(AVG(s.score))::int AS score, COUNT(*) AS scans FROM scan_history s
                         WHERE {where} AND s.scan_type <> 'tls' AND s.created_at > NOW() - INTERVAL '90 days' GROUP BY 1 ORDER BY 1""", args)
         trend = [dict(r) for r in cur.fetchall()]
@@ -167,8 +173,9 @@ def overview(user: dict = Depends(get_current_user)):
 def inventory(user: dict = Depends(get_current_user)):
     """Every algorithm in the newest scan of each target, both to replace and acceptable."""
     need_db()
+    seen = scope(user)
     with db_cursor() as cur:
-        rows = latest(cur, user)
+        rows = latest(cur, seen)
     table: dict[str, dict] = {}
 
     def add(name, status, standard, replacement, row, uses, places):

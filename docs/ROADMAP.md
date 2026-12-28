@@ -8,8 +8,8 @@ Updated December 28, 2026. Effort is an estimate for one experienced developer. 
 | 0 | P0 | Then release 4.0: see READINESS.md and DEPLOYMENT.md | Founder, DevOps | 1 day | The checklist is ticked |
 | 1 | P1 | Real parsing for Java, JavaScript and Go | Security engineer | 15 days | Better first-try results on a new outside test set |
 | 2 | P1 | Label 200 findings from real open projects for RSA and elliptic curves | Security engineer | 5 days | Published figures that others can repeat |
-| 3 | P1 | Row-level security in PostgreSQL | Backend | 4 days | A query without an organization returns nothing |
-| 4 | P2 | Sign-in with a secure cookie in place of browser storage | Full-stack | 4 days | Tests pass on site and API |
+| 3 | P1 | Row-level security in PostgreSQL | Backend | Done | A query without an organization returns nothing: `test_isolation.py` |
+| 4 | P2 | Sign-in with a secure cookie in place of browser storage | Full-stack | Done | `test_sessions.py` |
 | 5 | P2 | Scans in a background queue | Backend | 5 days | A large repository finishes, and progress is shown |
 | 6 | P2 | GitHub Action or app that comments on pull requests | Full-stack | 5 days | It works on a test repository |
 | 7 | P2 | Single sign-on (OIDC) | Full-stack | 8 days | A customer asked for it; works with one provider |

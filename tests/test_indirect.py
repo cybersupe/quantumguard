@@ -162,3 +162,14 @@ def test_report_names_what_we_could_not_follow():
              "unresolved": [{"file": "a.py", "line": 2, "call": "hashlib.new"}], "unresolved_count": 1, "indirect_complete": True}
     result = _finish({}, stats)
     assert result["coverage"]["unresolved_count"] == 1 and "could not follow" in result["warning"]
+
+
+def test_reports_never_hold_other_texts_from_the_code(tmp_path):
+    """Saved reports may name algorithms, not keys or other values that happen to stand beside them."""
+    from services.store import slim
+    word = "hunter2" + "hunter2"
+    found, _ = scan(tmp_path, {"a.js": f"const c = require('crypto');\nconst A = 'md5', K = '{word}';\nc.createHmac(A, K);\nc.createCipheriv('des-' + 'cbc', K, '{word}');\n",
+                               "a.py": f"import hmac as h, jwt as j\nK = '{word}'\nh.new(K, b'', 'm' + 'd5')\nj.encode({{}}, K, algorithm='RS' + '256')\n",
+                               "A.java": BODY.format(members=f'static final String K = "{word}", A = "DES";', code="Cipher.getInstance(A).init(1, K);")})
+    assert {"MD5", "DES"} <= {f["vulnerability"] for f in found if f.get("resolved")}
+    assert word not in str(slim(found)) and word not in str([f.get("resolved") for f in found])

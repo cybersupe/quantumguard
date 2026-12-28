@@ -37,6 +37,7 @@ def check(site: str, api: str, environment: str) -> list[tuple[str, bool]]:
     status, headers, text = fetch(api + "/health")
     health = json.loads(text) if status == 200 else {}
     results += [("the API is healthy", health.get("status") == "healthy"), ("it uses PostgreSQL", health.get("db") == "postgresql"), (f"it says it is {environment}", health.get("environment") == environment),
+                ("it uses the database to keep organizations apart", health.get("tenant_isolation") == "database"),
                 ("it can verify post-quantum handshakes", health.get("pqc_handshake_check") == "available"), ("it has the hardening headers", headers.get("X-Content-Type-Options") == "nosniff")]
     preflight = {"Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "x-qg-client"}
     ours, theirs = (fetch(api + "/auth/me", "OPTIONS", {"Origin": o, **preflight})[1].get("Access-Control-Allow-Origin") for o in (site, "https://evil.example"))

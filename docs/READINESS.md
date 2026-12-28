@@ -8,13 +8,16 @@ Run on December 28, 2026 on branch `v4/audit-fixes`, on a Linux test machine wit
 
 | Check | Result |
 |---|---|
-| Backend: unit, integration, security, tenant separation | 221 passed, none skipped |
-| Frontend unit tests | 7 passed |
-| Browser: 27 pages at three sizes, WCAG A and AA rules by axe, all internal links, full sign-up-to-delete journey | 193 checks, 0 problems |
-| Regression tests run against the audited code | The first 24 all failed there, as they should |
+| Backend: unit, integration, security, tenant separation | 364 passed, none skipped |
+| Frontend unit tests | 8 passed |
+| Browser: 27 pages at three sizes, WCAG A and AA rules by axe, all internal links, full sign-up-to-delete journey | 199 checks, 0 problems, under the real security policy |
+| Regression tests run against the audited code | The first 24 all failed there, as they should. The 14 probes for QG-06 to QG-10 all show the weakness there, and none here |
+| Test coverage | 81% of lines and branches |
+| Credentials in 399 commits | None that is real and still valid |
+| Load, one processor core | 60 people reading at once: 127 answers a second, no errors. Scans beyond two at once are asked to wait |
 | Known vulnerabilities in dependencies (pip-audit, npm audit) | 0 and 0 |
 | Upgrade of a 3.0.0 database, return to 3.0.0 | Both worked |
-| Backup and restore, compared by row counts | Matched |
+| Backup and restore, compared by the contents of every table | Matched. A damaged file is refused |
 | Database that drops idle connections | The next request succeeds |
 | Detection on others' test data, first try | Semgrep set: 64% found, 90% of reports right. OWASP Java set: 75% and 88%. See ACCURACY.md |
 
@@ -25,7 +28,7 @@ Automatic accessibility checks find only part of the problems. Nobody has tested
 - Sending through Zoho. The code follows Zoho's documentation, and tests use a stand-in
 - Google sign-in against the live Firebase project. Tests use signed stand-in tokens
 - Payments. They are switched off
-- Many people at once. No load test was run
+- Load on Render itself, whose free server is much slower than the test machine
 - The Docker image was not built on the test machine. The automatic checks on GitHub build it
 
 ## Must happen before the release
@@ -35,6 +38,7 @@ Without Zoho, only people who sign in with Google can use organizations, because
 | | Who |
 |---|---|
 | Independent verification of the audit fixes | Outside reviewer |
+| `api.quantumguard.site` set up on Render and in DNS. Without it nobody can sign in | Founder |
 | Backup of the live database, restored once | Founder |
 | Decision about the database after January 27, 2027 | Founder |
 | Zoho, Firebase and administrator settings (DEPLOYMENT.md) | Founder |
@@ -49,18 +53,15 @@ Without Zoho, only people who sign in with Google can use organizations, because
 | Paid hosting: no sleeping server, database with backups | Founder |
 | Outside penetration test | Outside firm |
 | Check Stripe for old subscriptions; build and test organization billing | Founder, developer |
-| Incident contact, reply times and a status page | Founder |
+| Incident contact, reply times and a status page; practise INCIDENT-RESPONSE.md once | Founder |
 
 ## Known issues
 
 | | Effect | What to do |
 |---|---|---|
 | Free server sleeps | First visit takes about a minute | Paid server, or accept in beta |
-| Other languages than Python use text rules | Wrong and missed findings | Confidence levels; roadmap 1 |
+| Go, Rust, C and C++ use text rules line by line | Wrong and missed findings | Confidence levels; roadmap 1 |
 | 36% of the Semgrep set was missed on the first try | A clean report is not proof | Said on every report |
-| Tenant separation is in the application, not also in the database | One bug could be enough to leak | Tests on each route; roadmap 3 |
-| Limits are per server process without Redis | Limits double with two processes | Set `RATE_LIMIT_STORAGE_URI` |
-| The sign-in token is kept in browser storage | A script attack could read it | Strict CSP; roadmap 4 |
 | A lost phone and lost recovery codes need manual help | Slow for the user | Check identity, then clear `totp_enabled_at`, `totp_secret` and `mfa_password_hash` together, moving that hash back to `hashed_password` |
 | No single sign-on | Larger firms may require it | Roadmap 7 |
 | Scans run inside the web request | Very large repositories time out | Size limits; roadmap 5 |

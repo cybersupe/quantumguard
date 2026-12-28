@@ -20,23 +20,33 @@
 - Reports are e-mailed by the server through Zoho.
 
 ### Security
+- Sessions live on the server and end after one idle hour, or 24 hours. The browser holds them in a cookie that scripts cannot read. Everyone signs in again after the update.
+- Google opens an existing password account only after that password was given once. Sensitive steps ask again who you are.
+- The database itself keeps organizations apart, and counts rate limits for all servers.
+- Signing keys can be changed without signing people out. Unsafe production and staging settings stop the start.
 - A confirmed address is always required to create, join or invite to an organization, also when e-mail is not set up.
 - Whoever leaves an organization loses its scans, and API keys they made stop working.
 - Accounts with two-step sign-in cannot be opened by version 3 after a rollback.
 - A confirmation link works only for the person signed in to that account.
 
 ### Fixed
+- Algorithms named through constants, aliases or wrapper functions are found in Java, Python, JavaScript and TypeScript. Calls we cannot follow are listed.
+- Post-quantum TLS counts as verified only after a completed, authenticated connection that used it.
+- Pages no longer fail when many people read at once. Scans are about twice as fast.
 - Scans say what they did not read: large files, very long lines, unreadable files, time and file limits. Long lines are now read.
 - Comparisons are exact up to 20,000 findings, and list what cannot be compared.
 - The first request after a quiet period no longer fails when the database has closed its connections.
 - Uptime checks ask the database at most once an hour, so a free database can sleep.
 
 ### Removed
+- From the API: `quantum_safe`, `has_pqc_key_exchange` and `grade_breakdown.quantum_ready`. Use `pqc_key_exchange_status` and `pqc_handshake_verified`. The status `supported` is now `negotiated` or `capable`.
+- `/auth/refresh`, and Google tokens as sessions. `JWT_EXPIRE_MINUTES` is replaced by `SESSION_IDLE_MINUTES` and `SESSION_HOURS`.
 - EmailJS, whose key was in the browser, and the public form that asked job applicants for personal details.
 - Team profiles that were not confirmed.
 - Firestore as a place for scan history. Signed-in people can import their old history once.
 
 ### Before you update
+- The API must be reachable as `api.quantumguard.site` before the new site goes live: docs/DEPLOYMENT.md.
 - No step is needed for the database. An upgrade from 3.0.0 and a return to 3.0.0 were both tested on 28 December 2026.
 - `REACT_APP_API_URL` is no longer read. The new name is `VITE_API_URL`, and it is only needed if the API moves.
 

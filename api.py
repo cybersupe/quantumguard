@@ -27,6 +27,7 @@ import threading
 import requests
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 from typing import Optional
 
@@ -54,6 +55,7 @@ from core import keys as org_keys, settings, tokens
 from core.archive import UnsafeArchive, safe_extract
 from core.netguard import BlockedTarget, parse_github_url
 from core.ratelimit import DAILY_SCANS, client_ip, daily_quota
+from core import limitstore  # noqa: F401  (registers quantumguard-db://)
 from core.rbac import ASSIGNABLE_ROLES, Perm, can
 
 try:
@@ -261,14 +263,40 @@ class BlockingPool(ThreadedConnectionPool):
             self._slots.release()
 
 
+# During a request: whose request it is. Outside requests (start, scheduled checks, scripts) there is none.
+_request_scope: ContextVar[Optional[dict]] = ContextVar("request_scope", default=None)
+_holding = threading.local()
+tenants_isolated = False            # does the database itself keep organizations apart? Set at start
+
+
 @contextmanager
 def db_cursor():
-    """One transaction: commits on success, rolls back on any error."""
+    """One transaction for tenant data. During a request the database shows only rows of the signed-in person and
+    their organization, whatever the query says: see core/migrations.py. Commits on success, rolls back on error."""
+    scope = _request_scope.get()
+    with system_cursor() as cur:
+        if scope is not None and tenants_isolated:
+            cur.execute("SET LOCAL ROLE quantumguard_tenant; SELECT set_config('app.user_id', %s, TRUE), set_config('app.org_id', %s, TRUE)",
+                        (scope.get("user") or "", scope.get("key_org") or ""))
+        yield cur
+
+
+@contextmanager
+def system_cursor():
+    """One transaction that sees every row. Only for signing in, joining an organization, administration and
+    scheduled work, where the caller checks access itself."""
+    # A request that holds one connection while it waits for another can block every other request doing the same
+    if getattr(_holding, "one", False) and _request_scope.get() is not None:
+        logger.error("nested database connection in one request")
+        if ENVIRONMENT == "test":
+            raise AssertionError("nested database connection in one request")
     conn = db_pool.getconn()
+    outer, _holding.one = getattr(_holding, "one", False), True
     try:
         with conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             yield cur
     finally:
+        _holding.one = outer
         db_pool.putconn(conn)
 
 
@@ -277,7 +305,7 @@ USERS_MEMORY: dict[str, dict] = {}
 
 
 def init_db():
-    global db_pool
+    global db_pool, tenants_isolated
     if not DATABASE_URL:
         logger.warning("DATABASE_URL not set — using in-memory fallback")
         return
@@ -414,10 +442,12 @@ def init_db():
                     FOR EACH ROW EXECUTE FUNCTION audit_log_immutable();
             """)
 
-            applied = migrate(conn)
+            applied, tenants_isolated = migrate(conn)
             settings.claim_database(cur, ENVIRONMENT)
             conn.commit()
             cur.close()
+            if not tenants_isolated:
+                logger.error("TENANT ISOLATION IS ONLY IN THE APPLICATION: this database account may not create the role quantumguard_tenant")
             if applied:
                 logger.info("Schema changes applied: %s", ", ".join(applied))
             logger.info("PostgreSQL connected — v4.0.0 tables ready")
@@ -506,36 +536,24 @@ def db_save_scan(user_id: str, user_email: str, target: str,
         return None
     from services.store import dumps, target_key
     scan_id = str(uuid.uuid4())
-    conn = db_pool.getconn()
-    try:
-        cur = conn.cursor()
+    with db_cursor() as cur:
         cur.execute("""
             INSERT INTO scan_history (id, user_id, user_email, target, score, findings, scan_type, org_id, target_key, report)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """, (scan_id, user_id, user_email, target, score, findings, scan_type, org_id,
               target_key(scan_type, target), dumps(report)))
-        conn.commit()
-        cur.close()
-        return scan_id
-    finally:
-        db_pool.putconn(conn)
+    return scan_id
 
 
 def db_get_scan_history(user_id: str, limit: int = 50) -> list:
     if db_pool is None:
         return []
-    conn = db_pool.getconn()
-    try:
-        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    with db_cursor() as cur:
         cur.execute("""
             SELECT id, target, score, findings, scan_type, org_id, created_at FROM scan_history WHERE user_id = %s AND org_id IS NULL
             ORDER BY created_at DESC LIMIT %s
         """, (user_id, limit))
-        rows = cur.fetchall()
-        cur.close()
-        return [dict(r) for r in rows]
-    finally:
-        db_pool.putconn(conn)
+        return [dict(r) for r in cur.fetchall()]
 
 
 # ── Org helpers ──────────────────────────────────────────────
@@ -544,7 +562,7 @@ def db_get_membership(user_id: str) -> Optional[dict]:
     """The user's organisation plus their role in it, or None."""
     if db_pool is None:
         return None
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         cur.execute("""
             SELECT o.*, CASE WHEN o.owner_id = %(u)s THEN 'owner'
                              WHEN m.role = 'owner'   THEN 'member'
@@ -561,9 +579,7 @@ def db_get_membership(user_id: str) -> Optional[dict]:
 def db_get_org_members(org_id: str) -> list:
     if db_pool is None:
         return []
-    conn = db_pool.getconn()
-    try:
-        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    with db_cursor() as cur:
         cur.execute("""
             SELECT m.*, u.name, u.plan, u.scan_count
             FROM org_members m
@@ -571,19 +587,13 @@ def db_get_org_members(org_id: str) -> list:
             WHERE m.org_id = %s
             ORDER BY m.joined_at ASC
         """, (org_id,))
-        rows = cur.fetchall()
-        cur.close()
-        return [dict(r) for r in rows]
-    finally:
-        db_pool.putconn(conn)
+        return [dict(r) for r in cur.fetchall()]
 
 
 def db_get_org_scans(org_id: str, limit: int = 100) -> list:
     if db_pool is None:
         return []
-    conn = db_pool.getconn()
-    try:
-        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    with db_cursor() as cur:
         cur.execute("""
             SELECT s.id, s.target, s.score, s.findings, s.scan_type, s.user_email, s.created_at, u.name as user_name
             FROM scan_history s
@@ -591,11 +601,7 @@ def db_get_org_scans(org_id: str, limit: int = 100) -> list:
             WHERE s.org_id = %s
             ORDER BY s.created_at DESC LIMIT %s
         """, (org_id, limit))
-        rows = cur.fetchall()
-        cur.close()
-        return [dict(r) for r in rows]
-    finally:
-        db_pool.putconn(conn)
+        return [dict(r) for r in cur.fetchall()]
 
 
 def _make_slug(name: str) -> str:
@@ -616,7 +622,7 @@ def audit(request: Request, action: str, actor: Optional[dict] = None, org_id: O
     if db_pool is None:
         return
     try:
-        with db_cursor() as cur:
+        with system_cursor() as cur:
             cur.execute("""INSERT INTO audit_log (org_id, actor_id, actor_type, action, target, outcome, ip)
                            VALUES (%s, %s, %s, %s, %s, %s, %s)""",
                         (org_id, actor_id, actor_type, action, (target or "")[:300] or None, outcome, ip))
@@ -678,7 +684,7 @@ def _user_from_token(token: str) -> dict:
 def _org_from_api_key(key: str) -> dict:
     if db_pool is None or not org_keys.looks_valid(key):
         raise HTTPException(status_code=401, detail="Invalid API key")
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         cur.execute("""
             UPDATE api_keys k SET last_used_at = NOW() FROM organizations o
             WHERE k.key_hash = %s AND k.revoked_at IS NULL AND k.expires_at > NOW() AND o.id = k.org_id
@@ -698,6 +704,12 @@ def _org_from_api_key(key: str) -> dict:
 security = HTTPBearer(auto_error=False)
 
 
+def _act_for(**who) -> None:
+    scope = _request_scope.get()
+    if scope is not None:
+        scope.update(who)
+
+
 def get_current_user(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
@@ -708,6 +720,7 @@ def get_current_user(
         raise _unauthorized("Authentication required")
     user = _user_from_token(token)
     request.state.identity = user
+    _act_for(user=user["id"])
     return user
 
 
@@ -720,6 +733,7 @@ def get_optional_identity(
     identity = None
     if x_api_key:
         identity = _org_from_api_key(x_api_key)
+        _act_for(key_org=identity["org_id"])
     elif _presented_token(request, credentials):
         try:
             identity = get_current_user(request, credentials)
@@ -761,8 +775,8 @@ def _quota_key(request: Request) -> str:
     return f"{identity.get('plan') or 'free'}|{identity['kind']}:{owner}"
 
 
-# Counters live in this process unless RATE_LIMIT_STORAGE_URI points at Redis.
-limiter = Limiter(key_func=_rate_key, storage_uri=os.getenv("RATE_LIMIT_STORAGE_URI", "memory://"))
+# Counters live in PostgreSQL, so several servers share them and a restart does not reset them. Redis also works.
+limiter = Limiter(key_func=_rate_key, storage_uri=os.getenv("RATE_LIMIT_STORAGE_URI") or ("quantumguard-db://" if DATABASE_URL else "memory://"))
 scan_quota = limiter.shared_limit(daily_quota, scope="scans", key_func=_quota_key)
 
 
@@ -832,6 +846,7 @@ class HardeningMiddleware:
             return await JSONResponse({"detail": friendly_error("ZIP too large") if limit > MAX_ZIP_SIZE
                                        else "Request is too large."}, status_code=413)(scope, receive, send)
         scope["state"] = state = scope.get("state") or {}
+        _request_scope.set({})             # each request runs in its own context; filled in once we know who asks
         seen = 0
 
         async def limited_receive():
@@ -960,9 +975,32 @@ def api_errors(where: str):
         raise _server_error(where, exc)
 
 
+# Scans read much and compute much. Beyond this many at once, people are asked to come back instead of
+# everyone's scan becoming slow or the server running out of memory.
+SCAN_SLOTS = threading.BoundedSemaphore(int(os.getenv("MAX_SCANS_AT_ONCE", "2")))
+DOWNLOAD_SLOTS = threading.BoundedSemaphore(int(os.getenv("MAX_DOWNLOADS_AT_ONCE", "3")))
+SLOT_WAIT_SECONDS = 5
+
+
+@contextmanager
+def slot(slots: threading.BoundedSemaphore):
+    if not slots.acquire(timeout=SLOT_WAIT_SECONDS):
+        raise HTTPException(status_code=503, detail="Many scans are running right now. Please try again in a minute.")
+    try:
+        yield
+    finally:
+        slots.release()
+
+
 @contextmanager
 def extracted(content: bytes, single_root: bool = False):
-    """Extract an archive to a private temp directory that is always removed."""
+    """Extract an archive to a private temp directory that is always removed. Holds a scan slot meanwhile."""
+    with slot(SCAN_SLOTS), _extracted(content, single_root) as folder:
+        yield folder
+
+
+@contextmanager
+def _extracted(content: bytes, single_root: bool):
     temp_dir = tempfile.mkdtemp(prefix="qg-")
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
@@ -996,7 +1034,7 @@ def _download_github_zip(github_url: str, github_token: Optional[str] = None):
         url = f"https://codeload.github.com/{owner}/{repo}/zip/HEAD"
 
     # requests drops the Authorization header when GitHub redirects to its download host.
-    with requests.get(url, headers=headers, timeout=30, stream=True) as resp:
+    with slot(DOWNLOAD_SLOTS), requests.get(url, headers=headers, timeout=30, stream=True) as resp:
         if resp.status_code != 200:
             logger.warning("GitHub download refused: HTTP %s", resp.status_code)
             if resp.status_code == 429 or resp.headers.get("X-RateLimit-Remaining") == "0":
@@ -1094,7 +1132,7 @@ def _bump_token_version(user: dict, new_hash: Optional[str] = None) -> dict:
         if new_hash:
             stored["hashed_password"] = new_hash
         return stored
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         if new_hash:
             accounts.set_password(cur, user["id"], new_hash)
             cur.execute("UPDATE users SET password_set = TRUE WHERE id = %s", (user["id"],))
@@ -1223,7 +1261,7 @@ def org_create(request: Request, body: OrgCreateRequest, current_user: dict = De
     _need_db(), accounts.not_demo(current_user), accounts.need_verified(current_user)
     name = body.name.strip()
     org_id, slug = str(uuid.uuid4()), _make_slug(name)
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         _lock_user_without_org(cur, current_user["id"])
         cur.execute("INSERT INTO organizations (id, name, slug, owner_id, plan) VALUES (%s, %s, %s, %s, 'free')",
                     (org_id, name, slug, current_user["id"]))
@@ -1277,7 +1315,7 @@ def my_invitations(current_user: dict = Depends(get_current_user)):
     """Invitations waiting for the signed-in user."""
     if db_pool is None or not current_user.get("email_verified_at"):
         return {"invitations": []}          # who invited this address is not shown to someone who has not proven it
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         cur.execute("""
             SELECT i.id, i.role, i.expires_at, o.name AS org_name, u.email AS invited_by
             FROM org_invitations i JOIN organizations o ON o.id = i.org_id
@@ -1294,7 +1332,7 @@ def answer_invitation(request: Request, invitation_id: str, decision: str,
     _need_db(), accounts.need_verified(current_user)
     if decision not in ("accept", "decline"):
         raise HTTPException(status_code=404, detail="Not Found")
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         cur.execute("""SELECT * FROM org_invitations WHERE id = %s AND email = %s
                        AND status = 'pending' AND expires_at > NOW() FOR UPDATE""",
                     (invitation_id, current_user["email"]))
@@ -1379,9 +1417,10 @@ def org_remove_member(request: Request, email: str, ctx: dict = Depends(require(
         needed = Perm.ADMIN_MANAGE if member["role"] == "admin" else Perm.MEMBER_REMOVE
         if member["user_id"] != ctx["user"]["id"] and not can(ctx["role"], needed):
             raise HTTPException(status_code=403, detail="Your role does not allow this action.")
-        cur.execute("DELETE FROM org_members WHERE id = %s", (member["id"],))
+        # Last, because someone who leaves can no longer reach the organization's rows after it
         keys = _revoke_keys(cur, org["id"], member["user_id"])
         cur.execute("UPDATE plan_tasks SET owner_id = NULL WHERE org_id = %s AND owner_id = %s", (org["id"], member["user_id"]))
+        cur.execute("DELETE FROM org_members WHERE id = %s", (member["id"],))
     audit(request, "org.member_remove", ctx["user"], org["id"], f"user:{member['user_id']}")
     return {"message": f"{member['user_email']} removed from '{org['name']}'.{_KEYS_NOTE.format(keys) if keys else ''}"}
 
@@ -1462,7 +1501,7 @@ def health():
     global _db_seen
     if db_pool and (not _db_seen or time.monotonic() - _db_seen > 3600):
         try:
-            with db_cursor() as cur:
+            with system_cursor() as cur:
                 cur.execute("SELECT 1")
             _db_seen = time.monotonic()
         except Exception:
@@ -1470,6 +1509,7 @@ def health():
             return JSONResponse({"status": "unhealthy", "version": "4.0.0", "db": "unreachable"}, status_code=503)
     return {"status": "healthy", "version": "4.0.0", "tool": "QuantumGuard", "environment": ENVIRONMENT,
             "db": "postgresql" if db_pool else "memory (no DATABASE_URL set)",
+            "tenant_isolation": "database" if tenants_isolated else "application only",
             "pqc_handshake_check": "available" if can_verify() else "unavailable: needs OpenSSL 3.5 or later"}
 
 
@@ -1798,7 +1838,7 @@ def _set_plan(user_id: str, plan: str, customer_id: Optional[str] = None) -> boo
     """Store the plan. False if there is no such account."""
     written = False
     if db_pool is not None:
-        with db_cursor() as cur:
+        with system_cursor() as cur:
             cur.execute("""UPDATE users SET plan = %s, stripe_customer_id = COALESCE(%s, stripe_customer_id)
                            WHERE id = %s""", (plan, customer_id, user_id))
             written = cur.rowcount > 0
@@ -1952,7 +1992,7 @@ def submit_rating(request: Request, body: RateRequest,
         _ratings_memory.append({"id": record_id, "rating": body.rating})
         del _ratings_memory[:-1000]
     else:
-        with api_errors("submit_rating"), db_cursor() as cur:
+        with api_errors("submit_rating"), system_cursor() as cur:
             cur.execute("INSERT INTO scan_ratings (id, user_id, scan_id, rating, comment) VALUES (%s, %s, %s, %s, %s)",
                         (record_id, identity["id"] if identity else None, body.scan_id, body.rating, body.comment))
     return {"ok": True, "id": record_id}
@@ -1964,7 +2004,7 @@ def ratings_summary(request: Request):
     if db_pool is None:
         ratings = [r["rating"] for r in _ratings_memory]
         return {"avg_rating": round(sum(ratings) / len(ratings), 1) if ratings else 0.0, "total": len(ratings)}
-    with api_errors("ratings_summary"), db_cursor() as cur:
+    with api_errors("ratings_summary"), system_cursor() as cur:
         cur.execute("SELECT ROUND(AVG(rating)::numeric, 1) AS avg_rating, COUNT(*) AS total FROM scan_ratings")
         row = cur.fetchone()
         return {"avg_rating": float(row["avg_rating"] or 0), "total": row["total"]}

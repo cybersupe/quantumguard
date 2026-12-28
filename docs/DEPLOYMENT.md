@@ -10,12 +10,14 @@ Nothing here has been done yet. The founder approves each release. Allow about a
        DATABASE_URL=<live> SCRATCH_URL=<empty> sh ops/backup.sh backups
 
    It must end with "Backup restored and matched". The file holds personal data, so keep it private. On Windows, use WSL or Docker, because the script needs `pg_dump`.
-3. **Check Stripe** for active subscriptions. The product is free now, and nobody should be charged by an old one.
+3. **Give the API its own address, `api.quantumguard.site`.** Without it nobody can sign in on the new site, because browsers send the session cookie only between addresses under one domain. In Render: Settings, Custom Domains, add it. Then create the CNAME record Render shows where your domain is managed. It is free and changes nothing for the live version. Wait until `https://api.quantumguard.site/health` answers.
+4. **Check Stripe** for active subscriptions. The product is free now, and nobody should be charged by an old one.
 
 ## Settings on Render
 
 | Name | Value | Without it |
 |---|---|---|
+| `ENVIRONMENT` | `production`, or not set | Any other word than `production`, `staging`, `development` or `test` stops the start |
 | `FRONTEND_URL` | `https://quantumguard.site` | Links in e-mails use the default, which is the same |
 | `FIREBASE_PROJECT_ID` | Project ID from the Firebase console | Google sign-in fails, and without Zoho nobody can use organizations |
 | `PLATFORM_ADMIN_EMAILS` | Your sign-in address | Nobody can open Administration |
@@ -23,11 +25,11 @@ Nothing here has been done yet. The founder approves each release. Allow about a
 | `MONITOR_KEY` | 32 or more random characters. Same value as the GitHub secret `MONITOR_KEY` | Scheduled checks run only while the server is awake |
 | `ZOHO_*`, `MAIL_FROM` | See below | No confirmation, reset or alert e-mails. Only Google users can confirm their address |
 
-Keep `DATABASE_URL`, `JWT_SECRET_KEY` and the Stripe values as they are. Changing `JWT_SECRET_KEY` signs everyone out and breaks two-step sign-in for everyone.
+Keep `DATABASE_URL`, `JWT_SECRET_KEY` and the Stripe values as they are. To change `JWT_SECRET_KEY`, follow KEY-ROTATION.md.
 
 Remove `API_KEY` if it is still there. Its old value is public in the Git history.
 
-On Vercel, set nothing. `REACT_APP_API_URL` must stay deleted. Check that Root Directory is `dashboard`. The framework and output folder come from `dashboard/vercel.json`.
+On Vercel, set nothing. `REACT_APP_API_URL` must stay deleted. Check that Root Directory is `dashboard`. Framework, output folder and security headers come from `dashboard/vercel.mjs`. There must be no `vercel.json` beside it.
 
 ## Zoho e-mail
 
@@ -56,7 +58,12 @@ Sending limits depend on your Zoho plan. Zoho Mail is meant for people's own mai
 1. Merge the pull request into `main` after all checks are green.
 2. **Render first:** Manual Deploy, Deploy latest commit. Wait until `/health` shows `4.0.0`. The database changes itself at the start.
 3. **Vercel next:** it builds from `main` by itself. Until it finishes, the old site talks to the new API. Scanning keeps working, but some account pages may not.
-4. Compare the rules in `firestore.rules` with the live ones in Firebase, then publish them.
+4. Check both together:
+
+       python ops/check_deployment.py https://quantumguard.site https://api.quantumguard.site production
+
+   "it uses the database to keep organizations apart" and "it can verify post-quantum handshakes" depend on the host. If the second one fails, switch the Render service to the Dockerfile, which is free too.
+5. Compare the rules in `firestore.rules` with the live ones in Firebase, then publish them.
 
 ## Check
 
@@ -87,8 +94,8 @@ A mistake in 4.0 is often better fixed by a new version than by going back. Rest
 
 ## Staging
 
-Create a second free Render web service and a Vercel preview from the branch, with their own database, their own `JWT_SECRET_KEY`, and no Stripe or Zoho values. Set `CORS_ORIGINS` on the service to the preview address, and `VITE_API_URL` on the preview to the service. Never copy live customer data there.
+See STAGING.md.
 
 ## Every month
 
-Run the backup and check that it restores. Look at the security log and open requests. Update dependencies on a branch. After an incident, change the affected secrets first, then investigate.
+Run the backup and check that it restores. Look at the security log and open requests. Update dependencies on a branch. Check that an old backup is still good with `ops/backup.sh --verify`. In an incident, follow INCIDENT-RESPONSE.md.

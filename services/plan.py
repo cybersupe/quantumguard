@@ -10,7 +10,7 @@ import api
 from api import app, audit, db_cursor, limiter, require
 from core.rbac import Perm
 from services.accounts import not_demo
-from services.scans import _real, get_scan
+from services.scans import _real, get_scan, scope
 from services.store import QUANTUM, complete
 
 
@@ -46,8 +46,9 @@ def read_plan(ctx: dict = Depends(require(Perm.SCAN_READ))):
 def plan_from_scan(request: Request, scan_id: str, ctx: dict = Depends(require(Perm.SCAN_RUN))):
     not_demo(ctx["user"])
     org_id = ctx["org"]["id"]
+    seen = scope(ctx["user"])
     with db_cursor() as cur:
-        scan = get_scan(cur, ctx["user"], scan_id)
+        scan = get_scan(cur, seen, scan_id)
         if not scan["report"] or scan["report"]["type"] != "code":
             raise HTTPException(status_code=409, detail="A plan can be made from a saved code scan.")
         if scan["org_id"] != org_id:

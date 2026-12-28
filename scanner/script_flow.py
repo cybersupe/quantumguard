@@ -22,6 +22,17 @@ from tree_sitter import Language, Node, Parser
 MAX_SECONDS, MAX_DEPTH, MAX_VALUES = 6.0, 12, 12
 LIBRARIES = re.compile(r"^(?:hashlib|hmac|ssl|random|jwt|jose|Crypto|Cryptodome|cryptography|OpenSSL|rsa|ecdsa|paramiko|nacl|crypto|node:crypto|node-rsa|"
                        r"crypto-js|CryptoJS|node-forge|forge|elliptic|jsonwebtoken|window|self|globalThis|webcrypto|md5|sha1|js-md5|js-sha1)(?:\.|$)")
+# Reports are saved, and must not hold texts from the customer's code. Only texts made of these words are written out.
+_WORDS = re.compile(r"(?i)(?:rsa|rsaes|rsassa|dsa|ec|ecc|ecdsa|ecdh|dh|x25519|x448|ed25519|ed448|curve25519|md2|md4|md5|ripemd\d*|rmd160|sha|sha\d{1,3}|shake|shake\d+|blake\w{0,3}|hmac|"
+                    r"des|ede|ede3|3des|tripledes|desede|rc2|rc4|arc2|arc4|idea|bf|blowfish|cast5?|seed|aes|aes\d{3}|chacha20|poly1305|camellia|ecb|cbc|cfb\d?|ofb|ctr|gcm|ccm|siv|xts|wrap|"
+                    r"p\d{3}|prime\d+v\d|sec[pt]\d+[rk]\d|brainpool\w+|pss|oaep|oaeppadding|pkcs\d*|pkcs[157]padding|v1_5|nopadding|with|and|mgf1|none|[hrpe]s\d{3}|eddsa|"
+                    r"tls|ssl|tlsv\d|tlsv1_\d|sslv\d|ml|kem|slh|ssh|x509|spki|pkcs8|\d{1,5})")
+
+
+def _is_algorithm(text: str) -> bool:
+    return len(text) <= 60 and all(_WORDS.fullmatch(w) for w in re.split(r"[-/. ]", text))
+
+
 # Calls that take the algorithm as a text, and which argument it is
 CHOOSERS = {"hashlib.new": 0, "crypto.createHash": 0, "crypto.createHmac": 0, "crypto.createCipheriv": 0, "crypto.createDecipheriv": 0,
             "crypto.createSign": 0, "crypto.createVerify": 0, "crypto.generateKeyPair": 0, "crypto.generateKeyPairSync": 0, "crypto.subtle.digest": 0}
@@ -543,10 +554,10 @@ class Flow:
                     if not isinstance(target, Ref) or not LIBRARIES.match(target) or len(target) > 120:
                         continue
                     short = _short(target)
-                    given = [self._shown(m, scope, a) for a in args[:4]]
                     position = CHOOSERS.get(short)
+                    given = [self._shown(m, scope, a, i == position) for i, a in enumerate(args[:4])]
                     if position is not None:
-                        chosen = given[position] if position < len(given) else self._shown(m, scope, named.get("name"))
+                        chosen = given[position] if position < len(given) else self._shown(m, scope, named.get("name"), True)
                         if chosen == ["_"]:
                             unresolved.append({"file": path, "line": line, "call": short})
                     keys = [f"{k}={v}" for k, x in named.items() if k != "new" for v in self._shown(m, scope, x)[:3] if v != "_"]
@@ -558,10 +569,12 @@ class Flow:
                             values[path][line].append(written)
         return {"values": {f: {n: v for n, v in lines.items() if v} for f, lines in values.items()}, "unresolved": unresolved, "complete": self.complete}
 
-    def _shown(self, m: Module, scope: int, e: Any) -> List[str]:
+    def _shown(self, m: Module, scope: int, e: Any, choice: bool = False) -> List[str]:
+        """The value as it may be written in a report. `choice`: this argument is the algorithm, so an unusual name counts too."""
         out = []
         for v in sorted(self.values(m, scope, e), key=str):
             safe = isinstance(v, (str, int)) and (not isinstance(v, Ref) or LIBRARIES.match(v)) and re.fullmatch(r"[\w./+\- ]{1,60}", str(v))
+            safe = safe and (choice or type(v) is not str or _is_algorithm(v))
             out.append("_" if not safe else _short(v) if isinstance(v, Ref) else f'"{v}"' if isinstance(v, str) else str(v))
         known = [v for v in out if v != "_"]
         return known or ["_"]

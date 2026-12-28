@@ -14,10 +14,13 @@ Live: 3.0.0. In review: 4.0.0 on `v4/platform`. Updated 28 December 2026.
 | `core/migrations.py` | Database changes, applied once each at start |
 | `core/netguard.py` | SSRF guard; every user-supplied host goes through it |
 | `core/archive.py` | ZIP extraction limits |
+| `core/sessions.py`, `tokens.py`, `settings.py` | Sessions and asking again; signing keys; refusing unsafe settings |
+| `core/limitstore.py` | Rate-limit counters in PostgreSQL |
 | `core/rbac.py`, `keys.py`, `ratelimit.py`, `totp.py`, `mailer.py` | Roles, API keys, limits, two-step codes, e-mail |
 | `scanner/patterns.py`, `ast_scanner.py`, `js_ast_scanner.py` | Detection rules |
+| `scanner/java_flow.py`, `script_flow.py` | Follow constants, aliases and wrappers to the crypto call |
 | `scanner/scan.py`, `inventory.py`, `cbom.py` | Walks code and scores; acceptable algorithms; CycloneDX 1.6 export |
-| `scanner/tls_analyzer.py`, `pqc_readiness.py` | TLS analysis, post-quantum handshake probe, ML-KEM, ML-DSA and SLH-DSA assessment |
+| `scanner/tls_analyzer.py`, `pqc_readiness.py` | TLS analysis, verified post-quantum handshake, ML-KEM, ML-DSA and SLH-DSA assessment |
 | `dashboard/src/site`, `dashboard/src/app` | Public pages; signed-in app |
 | `dashboard/src/lib.js` | API client and every sentence about risk. Never say safe or compliant |
 | `dashboard/src/site/meta.js` | Title and description of each public page; the sitemap is built from it |
@@ -26,15 +29,17 @@ Live: 3.0.0. In review: 4.0.0 on `v4/platform`. Updated 28 December 2026.
 
 ## How a request flows
 
-The browser on `quantumguard.site` (Vercel) calls the API (Render). The API checks the token, the session version and the role, then reads PostgreSQL with the organization taken from the token. Code is downloaded or unpacked into a private folder, read, and deleted. Only file names, line numbers and algorithms are saved.
+The browser on `quantumguard.site` (Vercel) calls the API (Render). The session travels in an HttpOnly cookie; programs may use a bearer token. The API checks the session and the role, then reads PostgreSQL with the organization taken from the token. Code is downloaded or unpacked into a private folder, read, and deleted. Only file names, line numbers and algorithms are saved.
 
-Tables: `users`, `email_tokens`, `organizations`, `org_members`, `org_invitations`, `api_keys`, `audit_log` (append-only by trigger), `scan_history` (with the saved report), `assets`, `plan_tasks`, `notifications`, `notification_reads`, `leads`, `scan_ratings`, `schema_migrations`.
+Tables: `users`, `email_tokens`, `organizations`, `org_members`, `org_invitations`, `api_keys`, `audit_log` (append-only by trigger), `scan_history` (with the saved report), `assets`, `plan_tasks`, `notifications`, `notification_reads`, `leads`, `scan_ratings`, `sessions`, `identities`, `auth_failures`, `rate_limits`, `deployment`, `schema_migrations`.
+
+`db_cursor()` works as the role `quantumguard_tenant` during a request: PostgreSQL shows only rows of the signed-in person and their organization. `system_cursor()` sees everything. Use it only for signing in, joining, administration and scheduled work. Never open a second cursor inside the first; the tests fail if you do.
 
 ## Run and test
 
 ```bash
 pip install -r requirements-dev.txt
-export JWT_SECRET_KEY="$(openssl rand -hex 32)"
+export JWT_SECRET_KEY="$(openssl rand -hex 32)" ENVIRONMENT=development
 uvicorn api:app --reload
 
 TEST_DATABASE_URL=postgresql://postgres@localhost/qg_test python -m pytest
@@ -86,5 +91,6 @@ See DEPLOYMENT.md and READINESS.md.
 
 - Work on a branch. Never push to `main` without review and passing checks.
 - A new detection rule needs a sample that it must find and one that it must not. Then rerun `tests/accuracy`.
+- A new table needs a decision in `tests/test_isolation.py`: isolated by a policy, or out of reach for requests.
 - A new route needs a permission check and a test in which another organization is refused.
 - Do not advertise a feature before a test proves it.
