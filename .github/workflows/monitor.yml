@@ -1,0 +1,22 @@
+# Wakes the scan service so scheduled checks run even when nobody visits (the free server sleeps).
+# Does nothing until the repository secret MONITOR_KEY is set to the same value as on the server.
+name: Scheduled checks
+
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      MONITOR_KEY: ${{ secrets.MONITOR_KEY }}
+    steps:
+      - name: Ask the service to check what is due
+        if: env.MONITOR_KEY != ''
+        run: |
+          curl -sf --retry 5 --retry-delay 20 --retry-all-errors -m 280 -X POST \
+            -H "X-Monitor-Key: $MONITOR_KEY" https://quantumguard-api.onrender.com/internal/monitor

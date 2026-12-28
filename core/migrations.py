@@ -1,0 +1,236 @@
+"""Versioned schema changes. Add to the end; never edit one that has shipped."""
+
+from passlib.hash import sha256_crypt
+
+# The hash of a random value that was thrown away. It is valid, so version 3 answers "wrong password".
+LOCKED_HASH = "$5$rounds=535000$MT8NwxbzoCmeOXob$cgJVqtZTDnAMbjg4meAGwiPo7WyspJ5eLG3biCzU0z2"
+assert sha256_crypt.identify(LOCKED_HASH)
+
+MIGRATIONS = [
+    ("2026-12-28-platform", """
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMPTZ;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS password_set BOOLEAN NOT NULL DEFAULT TRUE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS email_alerts BOOLEAN NOT NULL DEFAULT TRUE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled_at TIMESTAMPTZ;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_hashes TEXT[] NOT NULL DEFAULT '{}';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_failures INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_locked_until TIMESTAMPTZ;
+
+        CREATE TABLE email_tokens (
+            token_hash TEXT PRIMARY KEY,
+            user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            purpose    TEXT NOT NULL CHECK (purpose IN ('verify', 'reset')),
+            expires_at TIMESTAMPTZ NOT NULL,
+            used_at    TIMESTAMPTZ
+        );
+        CREATE INDEX idx_email_tokens_user ON email_tokens (user_id, purpose);
+
+        CREATE TABLE assets (
+            id           TEXT PRIMARY KEY,
+            org_id       TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            kind         TEXT NOT NULL CHECK (kind IN ('domain', 'repository')),
+            target       TEXT NOT NULL,
+            name         TEXT NOT NULL,
+            importance   TEXT NOT NULL DEFAULT 'normal' CHECK (importance IN ('low', 'normal', 'high')),
+            verify_token TEXT NOT NULL,
+            verified_at  TIMESTAMPTZ,
+            schedule     TEXT NOT NULL DEFAULT 'off' CHECK (schedule IN ('off', 'daily', 'weekly')),
+            next_run_at  TIMESTAMPTZ,
+            last_error   TEXT,
+            created_by   TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (org_id, kind, target)
+        );
+        CREATE INDEX idx_assets_due ON assets (next_run_at) WHERE schedule <> 'off';
+
+        ALTER TABLE scan_history ADD COLUMN IF NOT EXISTS target_key TEXT;
+        ALTER TABLE scan_history ADD COLUMN IF NOT EXISTS asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL;
+        ALTER TABLE scan_history ADD COLUMN IF NOT EXISTS report JSONB;
+        UPDATE scan_history SET target_key = scan_type || ':' || lower(target) WHERE target_key IS NULL;
+        CREATE INDEX idx_scan_history_key ON scan_history (org_id, target_key, created_at DESC);
+
+        CREATE TABLE plan_tasks (
+            id         TEXT PRIMARY KEY,
+            org_id     TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            target_key TEXT NOT NULL,
+            target     TEXT NOT NULL,
+            algorithm  TEXT NOT NULL,
+            status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'done', 'accepted')),
+            owner_id   TEXT REFERENCES users(id) ON DELETE SET NULL,
+            due_on     DATE,
+            note       TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (org_id, target_key, algorithm)
+        );
+
+        CREATE TABLE notifications (
+            id         BIGSERIAL PRIMARY KEY,
+            org_id     TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            kind       TEXT NOT NULL,
+            title      TEXT NOT NULL,
+            body       TEXT NOT NULL DEFAULT '',
+            link       TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX idx_notifications_org ON notifications (org_id, id DESC);
+        CREATE TABLE notification_reads (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            last_id BIGINT NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE leads (
+            id         TEXT PRIMARY KEY,
+            topic      TEXT NOT NULL CHECK (topic IN ('demo', 'sales', 'support', 'academy')),
+            name       TEXT NOT NULL,
+            email      TEXT NOT NULL,
+            company    TEXT NOT NULL DEFAULT '',
+            message    TEXT NOT NULL DEFAULT '',
+            status     TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'contacted', 'closed')),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+    """),
+    # Version 3 has no second step and checks only hashed_password. While two-step sign-in is on, the real
+    # hash lives in mfa_password_hash and hashed_password holds one that no password matches, so going back
+    # to version 3 locks these accounts instead of letting them in without their second step.
+    ("2026-12-28-audit-fixes", f"""
+        ALTER TABLE users ADD COLUMN mfa_password_hash TEXT;
+        UPDATE users SET mfa_password_hash = hashed_password, hashed_password = '{LOCKED_HASH}' WHERE totp_enabled_at IS NOT NULL;
+        ALTER TABLE users ADD CONSTRAINT mfa_hides_password CHECK (
+            (totp_enabled_at IS NULL) = (mfa_password_hash IS NULL)
+            AND (totp_enabled_at IS NULL OR hashed_password = '{LOCKED_HASH}'));
+
+        -- Invitations from version 3 could be accepted without proving the address. They must be sent again.
+        UPDATE org_invitations SET status = 'cancelled' WHERE status = 'pending';
+
+        DELETE FROM scan_history s WHERE s.org_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = s.org_id);
+    """),
+    ("2026-12-28-sessions", """
+        CREATE TABLE sessions (
+            id           TEXT PRIMARY KEY,
+            user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            how          TEXT NOT NULL CHECK (how IN ('password', 'google', 'demo')),
+            created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            auth_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            expires_at   TIMESTAMPTZ NOT NULL,
+            ended_at     TIMESTAMPTZ,
+            ip           TEXT,
+            device       TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX idx_sessions_user ON sessions (user_id, created_at DESC);
+
+        -- Which Google account may open which QuantumGuard account. The subject never changes; an address can.
+        CREATE TABLE identities (
+            provider   TEXT NOT NULL CHECK (provider IN ('google')),
+            subject    TEXT NOT NULL,
+            user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (provider, subject),
+            UNIQUE (user_id, provider)
+        );
+
+        CREATE TABLE auth_failures (
+            key      TEXT PRIMARY KEY,
+            failures INTEGER NOT NULL DEFAULT 1,
+            since    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+    """),
+    ("2026-12-28-environment", """
+        CREATE TABLE deployment (
+            only_row    BOOLEAN PRIMARY KEY CHECK (only_row),
+            environment TEXT NOT NULL CHECK (environment IN ('production', 'staging', 'development', 'test'))
+        );
+    """),
+    ("2026-12-28-rate-limits", """
+        CREATE UNLOGGED TABLE rate_limits (          -- counters only: losing them in a crash just resets the limits
+            key        TEXT PRIMARY KEY,
+            hits       INTEGER NOT NULL,
+            expires_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE INDEX idx_rate_limits_expires ON rate_limits (expires_at);
+    """),
+    # Requests work with the role below, which sees only rows of the signed-in person and their organization, even if a
+    # query forgets to ask for that. The tables' owner is not restricted, so version 3 and backups keep working.
+    ("2026-12-28-tenant-isolation", """
+        CREATE FUNCTION qg_user() RETURNS TEXT LANGUAGE sql STABLE AS $$ SELECT NULLIF(current_setting('app.user_id', TRUE), '') $$;
+        CREATE FUNCTION qg_orgs() RETURNS SETOF TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+            SELECT org_id FROM org_members WHERE user_id = qg_user()
+            UNION SELECT id FROM organizations WHERE owner_id = qg_user()
+            UNION SELECT current_setting('app.org_id', TRUE) WHERE NULLIF(current_setting('app.org_id', TRUE), '') IS NOT NULL $$;
+        CREATE FUNCTION qg_people() RETURNS SETOF TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+            SELECT qg_user()
+            UNION SELECT user_id FROM org_members WHERE org_id IN (SELECT qg_orgs())
+            UNION SELECT actor_id FROM audit_log WHERE org_id IN (SELECT qg_orgs()) $$;
+
+        ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY tenant ON users TO quantumguard_tenant USING (id IN (SELECT qg_people()));
+        ALTER TABLE scan_history ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY tenant ON scan_history TO quantumguard_tenant USING ((org_id IS NULL AND user_id = qg_user()) OR org_id IN (SELECT qg_orgs()));
+        ALTER TABLE organizations ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY tenant ON organizations TO quantumguard_tenant USING (id IN (SELECT qg_orgs()));
+        ALTER TABLE notification_reads ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY tenant ON notification_reads TO quantumguard_tenant USING (user_id = qg_user());
+        DO $$ DECLARE t TEXT; BEGIN
+            FOREACH t IN ARRAY ARRAY['org_members', 'org_invitations', 'api_keys', 'assets', 'plan_tasks', 'notifications', 'audit_log'] LOOP
+                EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+                EXECUTE format('CREATE POLICY tenant ON %I TO quantumguard_tenant USING (org_id IN (SELECT qg_orgs()))', t);
+            END LOOP;
+        END $$;
+    """),
+]
+
+TENANT_ROLE = "quantumguard_tenant"
+NEEDS_ROLE = {"2026-12-28-tenant-isolation"}
+# What requests may touch at all. Everything else (sessions, identities, tokens, leads...) is out of their reach.
+GRANTS = f"""
+    GRANT USAGE ON SCHEMA public TO {TENANT_ROLE};
+    GRANT SELECT (id, email, name, plan, scan_count, created_at) ON users TO {TENANT_ROLE};
+    GRANT SELECT, UPDATE ON organizations TO {TENANT_ROLE};
+    GRANT SELECT ON audit_log TO {TENANT_ROLE};
+    GRANT SELECT, INSERT, UPDATE, DELETE ON scan_history, org_members, org_invitations, api_keys, assets, plan_tasks, notifications, notification_reads TO {TENANT_ROLE};
+    GRANT USAGE ON SEQUENCE notifications_id_seq TO {TENANT_ROLE};
+"""
+
+
+def tenant_role(cur) -> bool:
+    """Create the restricted role if it is missing. Roles belong to the server, not the database, so a restored
+    backup may lack it. False if this database account may not create roles."""
+    import psycopg2
+    cur.execute("SAVEPOINT tenant_role")
+    try:
+        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (TENANT_ROLE,))
+        if not cur.fetchone():
+            cur.execute(f"CREATE ROLE {TENANT_ROLE} NOLOGIN NOBYPASSRLS")
+        cur.execute("SELECT pg_has_role(current_user, %s, 'USAGE') AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)", (TENANT_ROLE,))
+        if not cur.fetchone()[0]:
+            cur.execute(f"GRANT {TENANT_ROLE} TO CURRENT_USER")
+        cur.execute(f"SET LOCAL ROLE {TENANT_ROLE}; RESET ROLE")
+    except (psycopg2.errors.InsufficientPrivilege, psycopg2.errors.UniqueViolation, psycopg2.errors.DuplicateObject):
+        cur.execute("ROLLBACK TO SAVEPOINT tenant_role")
+        return False
+    cur.execute("RELEASE SAVEPOINT tenant_role")
+    return True
+
+
+def migrate(conn) -> tuple[list[str], bool]:
+    """Apply what is missing, each in the caller's transaction. Safe with several servers starting.
+    Returns what was applied, and whether the database itself keeps tenants apart."""
+    applied = []
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(727274)")
+        cur.execute("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
+        cur.execute("SELECT name FROM schema_migrations")
+        done = {row[0] for row in cur.fetchall()}
+        isolated = tenant_role(cur)
+        for name, sql in MIGRATIONS:
+            if name not in done and (isolated or name not in NEEDS_ROLE):
+                cur.execute(sql)
+                cur.execute("INSERT INTO schema_migrations (name) VALUES (%s)", (name,))
+                applied.append(name)
+        if isolated:
+            cur.execute(GRANTS)         # at every start, because backups are restored without grants
+    return applied, isolated

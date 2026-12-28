@@ -16,7 +16,7 @@ import jwt
 import pytest
 
 import api
-from core import archive, netguard, ratelimit
+from core import archive, netguard, ratelimit, tokens
 from core.rbac import Perm, ROLE_PERMISSIONS, can
 
 
@@ -168,9 +168,12 @@ def test_forged_tokens_are_rejected(client, person):
     p = person()
     claims = jwt.decode(p.token, options={"verify_signature": False})
     me = lambda t: client.get("/auth/me", headers={"Authorization": f"Bearer {t}"}).status_code
-    sign = lambda c, key=api.SECRET_KEY: jwt.encode(c, key, algorithm="HS256")
+    (kid, secret), = tokens.keys().items()
+    sign = lambda c, key=secret, k=kid: jwt.encode(c, key, algorithm="HS256", headers={"kid": k})
     assert me(p.token) == 200
-    assert me(sign(claims, "y" * 40)) == 401
+    assert me(sign(claims)) == 200
+    assert me(sign(claims, "y" * 40)) == me(sign(claims, k="other")) == me(jwt.encode(claims, secret, algorithm="HS256")) == 401
+    assert me(sign({**claims, "sid": "other"})) == 401
     assert me(jwt.encode(claims, None, algorithm="none")) == 401
     assert me(sign({**claims, "exp": 1})) == 401
     assert me(sign({**claims, "aud": "other"})) == 401
@@ -190,12 +193,12 @@ def test_logout_all_and_password_change_revoke_tokens(client, person):
 
 
 def test_login_is_rate_limited(client):
-    codes = [client.post("/auth/login", json={"email": "a@example.com", "password": "x"}).status_code for _ in range(21)]
+    codes = [client.post("/auth/login", json={"email": f"{uuid.uuid4().hex}@example.com", "password": "x"}).status_code for _ in range(21)]
     assert codes[:20] == [401] * 20 and codes[20] == 429
 
 
 def test_forwarded_header_cannot_dodge_limits(client):
-    codes = {client.post("/auth/login", json={"email": "a@example.com", "password": "x"},
+    codes = {client.post("/auth/login", json={"email": f"{uuid.uuid4().hex}@example.com", "password": "x"},
                          headers={"X-Forwarded-For": f"1.2.3.{i}"}).status_code for i in range(21)}
     assert 429 in codes
 
@@ -298,16 +301,13 @@ def test_webhook_applies_genuine_events(client, monkeypatch, kind, obj, plan):
     assert r.status_code == 200 and changes == ([("u1", plan)] if plan else [])
 
 
-def test_firebase_token_is_verified_not_trusted(client, monkeypatch):
-    fake = jwt.encode({"uid": "victim"}, "k" * 40, algorithm="HS384")
-    call = lambda: client.post("/billing-info", json={}, headers={"Authorization": f"Bearer {fake}"})
-    assert call().status_code == 401
-    def verify(token): raise ValueError("bad signature")
-    monkeypatch.setattr(api, "_firebase_auth", True), monkeypatch.setattr(api.fb_auth, "verify_id_token", verify)
-    assert call().status_code == 401
-    monkeypatch.setattr(api.fb_auth, "verify_id_token", lambda t: {"uid": "g1", "email": "g@example.com"})
-    monkeypatch.setattr(api, "stripe", None)
-    assert call().json()["plan"] == "free"
+def test_a_google_token_is_not_a_session(client, monkeypatch):
+    """Google tokens are exchanged once at /auth/google. Nothing else accepts them, even if Firebase would."""
+    monkeypatch.setattr(api, "_firebase_auth", True)
+    for key in ("k" * 40, "x" * 40):
+        fake = jwt.encode({"uid": "victim", "sub": "victim"}, key, algorithm="HS384")
+        for path in ("/billing-info", "/customer-portal", "/refresh-plan"):
+            assert client.post(path, json={}, headers={"Authorization": f"Bearer {fake}"}).status_code == 401
 
 
 # ── RBAC table ───────────────────────────────────────────────

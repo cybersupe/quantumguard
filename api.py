@@ -1,5 +1,5 @@
 # ============================================================
-# QuantumGuard — FastAPI Backend v3.0.0
+# QuantumGuard — FastAPI Backend v4.0.0
 # Copyright (c) 2026 Pavansudheer Payyavula / MANGSRI
 # Licensed under AGPL v3 — github.com/cybersupe/quantumguard
 # Standards: NIST FIPS 203, FIPS 204, FIPS 205
@@ -27,15 +27,15 @@ import threading
 import requests
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 from typing import Optional
-from datetime import timedelta
 
 import psycopg2
 import psycopg2.extras
 from psycopg2.pool import ThreadedConnectionPool
 
-from fastapi import FastAPI, HTTPException, Header, Query, UploadFile, File, Request, Depends
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Header, Query, UploadFile, File, Request, Depends
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -51,10 +51,11 @@ from passlib.context import CryptContext
 
 import json
 
-from core import keys as org_keys
+from core import keys as org_keys, settings, tokens
 from core.archive import UnsafeArchive, safe_extract
 from core.netguard import BlockedTarget, parse_github_url
 from core.ratelimit import DAILY_SCANS, client_ip, daily_quota
+from core import limitstore  # noqa: F401  (registers quantumguard-db://)
 from core.rbac import ASSIGNABLE_ROLES, Perm, can
 
 try:
@@ -67,9 +68,11 @@ from scanner.scan import (
     generate_score_explanation, generate_scan_summary,
 )
 
+from core.migrations import migrate
 from scanner.fix_templates import fix_template
+from scanner.inventory import accepted_algorithms
 from scanner.pqc_readiness import assess_pqc_readiness
-from scanner.tls_analyzer import analyze_domain as _analyze_tls_domain, TLSCheckError
+from scanner.tls_analyzer import analyze_domain as _analyze_tls_domain, TLSCheckError, can_verify
 from scanner.dependency_scanner import (
     scan_dependencies,
     generate_dependency_score_explanation,
@@ -89,13 +92,13 @@ except ImportError:
     calculate_unified_quantum_risk = None
 
 # ── Firebase Admin ────────────────────────────────────────────
-# _firebase_ready: Firestore access (needs the service account)
-# _firebase_auth:  ID token verification (needs only the project id)
+# _firebase_auth:  Google sign-in tokens can be verified (needs only the project id)
+# _firebase_ready: they can also be checked for revoked or disabled accounts (needs the service account)
 _firebase_ready = False
 _firebase_auth = False
 try:
     import firebase_admin
-    from firebase_admin import auth as fb_auth, credentials as fb_credentials, firestore as fb_firestore
+    from firebase_admin import auth as fb_auth, credentials as fb_credentials
     _sdk_json = os.getenv("FIREBASE_ADMIN_SDK_JSON")
     _project = os.getenv("FIREBASE_PROJECT_ID")
     if _sdk_json:
@@ -146,26 +149,13 @@ MAX_REPO_ZIP = 40 * 1024 * 1024
 MAX_JSON_BODY = 256 * 1024
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 
-# Secrets that were published in the repository. They must never be accepted again.
-_PUBLISHED_SECRETS = {"quantumguard-secret-2026", "CHANGE_THIS_IN_PRODUCTION_USE_ENV_VAR"}
-
-
-def _require_secret(name: str) -> str:
-    value = os.getenv(name, "")
-    if len(value) < 32 or value in _PUBLISHED_SECRETS:
-        raise RuntimeError(f"{name} must be set to a private random value of at least 32 characters")
-    return value
-
-
-SECRET_KEY = _require_secret("JWT_SECRET_KEY")
+_require_secret = tokens.strong
+tokens.keys()               # refuse to start without a proper signing key
 
 # POST /scan reads the server's own disk, so it is off unless the operator names one
 # directory it may read. Only then is API_KEY needed.
 LOCAL_SCAN_ROOT = os.getenv("LOCAL_SCAN_ROOT", "")
 API_KEY = _require_secret("API_KEY") if LOCAL_SCAN_ROOT else ""
-ALGORITHM                   = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "60"))
-ENVIRONMENT                 = os.getenv("ENVIRONMENT", "production")
 
 if stripe is not None:
     stripe.api_key = os.getenv("STRIPE_SECRET_KEY", "")
@@ -178,6 +168,7 @@ CORS_ORIGINS = [o.strip().rstrip("/") for o in os.getenv(
     "CORS_ORIGINS",
     "https://quantumguard.site,https://www.quantumguard.site,https://quantumguard-one.vercel.app",
 ).split(",") if o.strip()]
+ENVIRONMENT = settings.check(CORS_ORIGINS, FRONTEND_URL)
 
 
 # ============================================================
@@ -235,31 +226,77 @@ class BlockingPool(ThreadedConnectionPool):
     def __init__(self, minconn, maxconn, **kwargs):
         super().__init__(minconn, maxconn, **kwargs)
         self._slots = threading.BoundedSemaphore(maxconn)
+        self._last_used: dict[int, float] = {}        # when each connection was last handed back
 
     def getconn(self, key=None):
         if not self._slots.acquire(timeout=10):
             raise psycopg2.OperationalError("connection pool timeout")
         try:
-            return super().getconn(key)
+            while True:
+                conn = super().getconn(key)
+                if self._alive(conn):
+                    return conn
+                super().putconn(conn, key, close=True)
         except Exception:
             self._slots.release()
             raise
 
+    def _alive(self, conn) -> bool:
+        """Databases that sleep when idle drop our connections. Check one before reusing it after a pause."""
+        if time.monotonic() - self._last_used.get(id(conn), time.monotonic()) < 30:
+            return True
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+            conn.rollback()
+            return True
+        except psycopg2.Error:
+            return False
+
     def putconn(self, conn=None, key=None, close=False):
         try:
+            self._last_used[id(conn)] = time.monotonic()
             super().putconn(conn, key, close)
+            if conn.closed:
+                self._last_used.pop(id(conn), None)
         finally:
             self._slots.release()
 
 
+# During a request: whose request it is. Outside requests (start, scheduled checks, scripts) there is none.
+_request_scope: ContextVar[Optional[dict]] = ContextVar("request_scope", default=None)
+_holding = threading.local()
+tenants_isolated = False            # does the database itself keep organizations apart? Set at start
+
+
 @contextmanager
 def db_cursor():
-    """One transaction: commits on success, rolls back on any error."""
+    """One transaction for tenant data. During a request the database shows only rows of the signed-in person and
+    their organization, whatever the query says: see core/migrations.py. Commits on success, rolls back on error."""
+    scope = _request_scope.get()
+    with system_cursor() as cur:
+        if scope is not None and tenants_isolated:
+            cur.execute("SET LOCAL ROLE quantumguard_tenant; SELECT set_config('app.user_id', %s, TRUE), set_config('app.org_id', %s, TRUE)",
+                        (scope.get("user") or "", scope.get("key_org") or ""))
+        yield cur
+
+
+@contextmanager
+def system_cursor():
+    """One transaction that sees every row. Only for signing in, joining an organization, administration and
+    scheduled work, where the caller checks access itself."""
+    # A request that holds one connection while it waits for another can block every other request doing the same
+    if getattr(_holding, "one", False) and _request_scope.get() is not None:
+        logger.error("nested database connection in one request")
+        if ENVIRONMENT == "test":
+            raise AssertionError("nested database connection in one request")
     conn = db_pool.getconn()
+    outer, _holding.one = getattr(_holding, "one", False), True
     try:
         with conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             yield cur
     finally:
+        _holding.one = outer
         db_pool.putconn(conn)
 
 
@@ -268,7 +305,7 @@ USERS_MEMORY: dict[str, dict] = {}
 
 
 def init_db():
-    global db_pool
+    global db_pool, tenants_isolated
     if not DATABASE_URL:
         logger.warning("DATABASE_URL not set — using in-memory fallback")
         return
@@ -405,15 +442,23 @@ def init_db():
                     FOR EACH ROW EXECUTE FUNCTION audit_log_immutable();
             """)
 
+            applied, tenants_isolated = migrate(conn)
+            settings.claim_database(cur, ENVIRONMENT)
             conn.commit()
             cur.close()
-            logger.info("PostgreSQL connected — v3.0.0 tables ready")
+            if not tenants_isolated:
+                logger.error("TENANT ISOLATION IS ONLY IN THE APPLICATION: this database account may not create the role quantumguard_tenant")
+            if applied:
+                logger.info("Schema changes applied: %s", ", ".join(applied))
+            logger.info("PostgreSQL connected — v4.0.0 tables ready")
         finally:
             db_pool.putconn(conn)
     except Exception as e:
         # Fail closed: silently switching to memory would hide every account and lose new ones.
         db_pool = None
         logger.error("Database init failed: %s", type(e).__name__)
+        if isinstance(e, settings.UnsafeSettings):
+            raise
         raise RuntimeError("DATABASE_URL is set but the database is not usable") from None
 
 
@@ -486,37 +531,29 @@ def db_increment_scan_count(email: str):
 
 def db_save_scan(user_id: str, user_email: str, target: str,
                  score: int, findings: int, scan_type: str = "github",
-                 org_id: Optional[str] = None):
+                 org_id: Optional[str] = None, report: Optional[dict] = None) -> Optional[str]:
     if db_pool is None:
-        return
-    conn = db_pool.getconn()
-    try:
-        cur = conn.cursor()
+        return None
+    from services.store import dumps, target_key
+    scan_id = str(uuid.uuid4())
+    with db_cursor() as cur:
         cur.execute("""
-            INSERT INTO scan_history (id, user_id, user_email, target, score, findings, scan_type, org_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-        """, (str(uuid.uuid4()), user_id, user_email, target, score, findings, scan_type, org_id))
-        conn.commit()
-        cur.close()
-    finally:
-        db_pool.putconn(conn)
+            INSERT INTO scan_history (id, user_id, user_email, target, score, findings, scan_type, org_id, target_key, report)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """, (scan_id, user_id, user_email, target, score, findings, scan_type, org_id,
+              target_key(scan_type, target), dumps(report)))
+    return scan_id
 
 
 def db_get_scan_history(user_id: str, limit: int = 50) -> list:
     if db_pool is None:
         return []
-    conn = db_pool.getconn()
-    try:
-        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    with db_cursor() as cur:
         cur.execute("""
-            SELECT * FROM scan_history WHERE user_id = %s
+            SELECT id, target, score, findings, scan_type, org_id, created_at FROM scan_history WHERE user_id = %s AND org_id IS NULL
             ORDER BY created_at DESC LIMIT %s
         """, (user_id, limit))
-        rows = cur.fetchall()
-        cur.close()
-        return [dict(r) for r in rows]
-    finally:
-        db_pool.putconn(conn)
+        return [dict(r) for r in cur.fetchall()]
 
 
 # ── Org helpers ──────────────────────────────────────────────
@@ -525,7 +562,7 @@ def db_get_membership(user_id: str) -> Optional[dict]:
     """The user's organisation plus their role in it, or None."""
     if db_pool is None:
         return None
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         cur.execute("""
             SELECT o.*, CASE WHEN o.owner_id = %(u)s THEN 'owner'
                              WHEN m.role = 'owner'   THEN 'member'
@@ -542,9 +579,7 @@ def db_get_membership(user_id: str) -> Optional[dict]:
 def db_get_org_members(org_id: str) -> list:
     if db_pool is None:
         return []
-    conn = db_pool.getconn()
-    try:
-        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    with db_cursor() as cur:
         cur.execute("""
             SELECT m.*, u.name, u.plan, u.scan_count
             FROM org_members m
@@ -552,31 +587,21 @@ def db_get_org_members(org_id: str) -> list:
             WHERE m.org_id = %s
             ORDER BY m.joined_at ASC
         """, (org_id,))
-        rows = cur.fetchall()
-        cur.close()
-        return [dict(r) for r in rows]
-    finally:
-        db_pool.putconn(conn)
+        return [dict(r) for r in cur.fetchall()]
 
 
 def db_get_org_scans(org_id: str, limit: int = 100) -> list:
     if db_pool is None:
         return []
-    conn = db_pool.getconn()
-    try:
-        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    with db_cursor() as cur:
         cur.execute("""
-            SELECT s.*, u.name as user_name
+            SELECT s.id, s.target, s.score, s.findings, s.scan_type, s.user_email, s.created_at, u.name as user_name
             FROM scan_history s
             LEFT JOIN users u ON u.id = s.user_id
             WHERE s.org_id = %s
             ORDER BY s.created_at DESC LIMIT %s
         """, (org_id, limit))
-        rows = cur.fetchall()
-        cur.close()
-        return [dict(r) for r in rows]
-    finally:
-        db_pool.putconn(conn)
+        return [dict(r) for r in cur.fetchall()]
 
 
 def _make_slug(name: str) -> str:
@@ -597,7 +622,7 @@ def audit(request: Request, action: str, actor: Optional[dict] = None, org_id: O
     if db_pool is None:
         return
     try:
-        with db_cursor() as cur:
+        with system_cursor() as cur:
             cur.execute("""INSERT INTO audit_log (org_id, actor_id, actor_type, action, target, outcome, ip)
                            VALUES (%s, %s, %s, %s, %s, %s, %s)""",
                         (org_id, actor_id, actor_type, action, (target or "")[:300] or None, outcome, ip))
@@ -625,71 +650,41 @@ _DUMMY_HASH = pwd_context.hash(uuid.uuid4().hex)
 # JWT
 # ============================================================
 
-JWT_ISSUER = "quantumguard"
-
-
-def create_access_token(user: dict) -> str:
-    now = datetime.datetime.now(datetime.timezone.utc)
-    return jwt.encode({
-        "sub": user["id"], "iss": JWT_ISSUER, "aud": JWT_ISSUER, "jti": uuid.uuid4().hex,
-        "tv": user.get("token_version") or 0,
-        "iat": now, "exp": now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
-    }, SECRET_KEY, algorithm=ALGORITHM)
-
-
 def _unauthorized(detail: str) -> HTTPException:
     return HTTPException(status_code=401, detail=friendly_error(detail),
                          headers={"WWW-Authenticate": "Bearer"})
 
 
+def _presented_token(request: Request, credentials: Optional[HTTPAuthorizationCredentials]) -> Optional[str]:
+    """A program's bearer token, or our own site's cookie. The cookie counts only with a header that other
+    sites cannot send without our permission (CORS), so they cannot act for a signed-in visitor."""
+    if credentials:
+        return credentials.credentials
+    cookie, origin = request.cookies.get(sessions.COOKIE), request.headers.get("origin")
+    if not cookie or request.headers.get("x-qg-client") != "web" or (origin and origin not in CORS_ORIGINS):
+        return None
+    return cookie
+
+
 def _user_from_token(token: str) -> dict:
-    """Resolve a QuantumGuard token to a live account."""
+    """Resolve a session token to a live session of a live account."""
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], issuer=JWT_ISSUER,
-                             audience=JWT_ISSUER, options={"require": ["exp", "iat", "sub", "tv"]})
+        claims = tokens.read(token, sessions.AUDIENCE, ("sid", "tv"))
     except jwt.PyJWTError:
         raise _unauthorized("Invalid or expired token")
-    user = db_get_user_by_id(payload["sub"])
-    if not user or payload["tv"] != (user.get("token_version") or 0):
+    user = db_get_user_by_id(claims["sub"])
+    if not user or claims["tv"] != (user.get("token_version") or 0):
         raise _unauthorized("Invalid or expired token")
-    return {**user, "kind": "user"}
-
-
-def _user_from_firebase(token: str) -> dict:
-    """Resolve a Google sign-in. Firebase checks signature, audience, issuer and expiry."""
-    if not _firebase_auth:
+    session = sessions.check(claims["sid"], user["id"])
+    if not session:
         raise _unauthorized("Invalid or expired token")
-    try:
-        claims = fb_auth.verify_id_token(token)
-    except Exception:
-        raise _unauthorized("Invalid or expired token")
-    return {"id": claims["uid"], "email": claims.get("email", ""), "kind": "firebase",
-            "plan": _firestore_plan(claims["uid"])}
-
-
-_plan_cache: dict[str, tuple[float, str]] = {}
-
-
-def _firestore_plan(uid: str) -> str:
-    cached = _plan_cache.get(uid)
-    if cached and cached[0] > time.monotonic():
-        return cached[1]
-    plan = "free"
-    if _firebase_ready:
-        try:
-            plan = (fb_firestore.client().collection("users").document(uid).get().to_dict() or {}).get("plan", "free")
-        except Exception as exc:
-            logger.warning("Firestore plan lookup failed: %s", type(exc).__name__)
-    if len(_plan_cache) > 10_000:
-        _plan_cache.clear()
-    _plan_cache[uid] = (time.monotonic() + 60, plan)
-    return plan
+    return {**user, "kind": "user", "session": session}
 
 
 def _org_from_api_key(key: str) -> dict:
     if db_pool is None or not org_keys.looks_valid(key):
         raise HTTPException(status_code=401, detail="Invalid API key")
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         cur.execute("""
             UPDATE api_keys k SET last_used_at = NOW() FROM organizations o
             WHERE k.key_hash = %s AND k.revoked_at IS NULL AND k.expires_at > NOW() AND o.id = k.org_id
@@ -709,33 +704,23 @@ def _org_from_api_key(key: str) -> dict:
 security = HTTPBearer(auto_error=False)
 
 
+def _act_for(**who) -> None:
+    scope = _request_scope.get()
+    if scope is not None:
+        scope.update(who)
+
+
 def get_current_user(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ) -> dict:
-    """A QuantumGuard (email + password) account."""
-    if not credentials:
+    """The signed-in person."""
+    token = _presented_token(request, credentials)
+    if not token:
         raise _unauthorized("Authentication required")
-    user = _user_from_token(credentials.credentials)
+    user = _user_from_token(token)
     request.state.identity = user
-    return user
-
-
-def get_account(
-    request: Request,
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-) -> dict:
-    """Any signed-in person: QuantumGuard account or Google sign-in."""
-    if not credentials:
-        raise _unauthorized("Authentication required")
-    token = credentials.credentials
-    try:
-        ours = jwt.get_unverified_header(token).get("alg") == ALGORITHM
-    except jwt.PyJWTError:
-        raise _unauthorized("Invalid or expired token")
-    # The header only picks which verifier runs; each one fully checks the token itself.
-    user = _user_from_token(token) if ours else _user_from_firebase(token)
-    request.state.identity = user
+    _act_for(user=user["id"])
     return user
 
 
@@ -748,9 +733,10 @@ def get_optional_identity(
     identity = None
     if x_api_key:
         identity = _org_from_api_key(x_api_key)
-    elif credentials:
+        _act_for(key_org=identity["org_id"])
+    elif _presented_token(request, credentials):
         try:
-            identity = get_account(request, credentials)
+            identity = get_current_user(request, credentials)
         except HTTPException:
             identity = None  # an expired session still gets the anonymous quota
     request.state.identity = identity
@@ -789,8 +775,8 @@ def _quota_key(request: Request) -> str:
     return f"{identity.get('plan') or 'free'}|{identity['kind']}:{owner}"
 
 
-# Counters live in this process unless RATE_LIMIT_STORAGE_URI points at Redis.
-limiter = Limiter(key_func=_rate_key, storage_uri=os.getenv("RATE_LIMIT_STORAGE_URI", "memory://"))
+# Counters live in PostgreSQL, so several servers share them and a restart does not reset them. Redis also works.
+limiter = Limiter(key_func=_rate_key, storage_uri=os.getenv("RATE_LIMIT_STORAGE_URI") or ("quantumguard-db://" if DATABASE_URL else "memory://"))
 scan_quota = limiter.shared_limit(daily_quota, scope="scans", key_func=_quota_key)
 
 
@@ -801,19 +787,25 @@ scan_quota = limiter.shared_limit(daily_quota, scope="scans", key_func=_quota_ke
 app = FastAPI(
     title="QuantumGuard API",
     description="Post-quantum cryptography vulnerability scanner — Mangsri QuantumGuard LLC",
-    version="3.0.0",
+    version="4.0.0",
     docs_url="/docs" if ENVIRONMENT == "development" else None,
     redoc_url=None,
 )
 
 app.state.limiter = limiter
+
+
+def _ask_again(request: Request, exc) -> JSONResponse:
+    return JSONResponse({"detail": exc.detail, "reauth": True}, status_code=403)
+
+
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
 @app.on_event("startup")
 async def startup():
     init_db()
-    logger.info("QuantumGuard API v3.0.0 started")
+    logger.info("QuantumGuard API v4.0.0 started")
 
 
 @app.on_event("shutdown")
@@ -825,6 +817,12 @@ async def shutdown():
 # ============================================================
 # HTTP HARDENING
 # ============================================================
+
+def _cookie(token: str) -> str:
+    """HttpOnly: page scripts cannot read it. SameSite=Strict: other sites cannot make the browser send it."""
+    lives = int(sessions.WHOLE.total_seconds()) if token else 0
+    return f"{sessions.COOKIE}={token}; Max-Age={lives}; Path=/; HttpOnly; SameSite=Strict" + ("" if sessions.LOCAL else "; Secure")
+
 
 class HardeningMiddleware:
     """Caps request bodies (including chunked ones) and adds security headers."""
@@ -847,6 +845,8 @@ class HardeningMiddleware:
         if not length.isdigit() or int(length) > limit:
             return await JSONResponse({"detail": friendly_error("ZIP too large") if limit > MAX_ZIP_SIZE
                                        else "Request is too large."}, status_code=413)(scope, receive, send)
+        scope["state"] = state = scope.get("state") or {}
+        _request_scope.set({})             # each request runs in its own context; filled in once we know who asks
         seen = 0
 
         async def limited_receive():
@@ -863,6 +863,8 @@ class HardeningMiddleware:
                 message["headers"] = [*message["headers"], *(h for h in self.HEADERS if h[0] not in present)]
                 if b"cache-control" not in present:
                     message["headers"].append((b"cache-control", b"no-store"))
+                if "session_cookie" in state:
+                    message["headers"].append((b"set-cookie", _cookie(state["session_cookie"]).encode()))
             await send(message)
 
         await self.app(scope, limited_receive, hardened_send)
@@ -872,9 +874,9 @@ app.add_middleware(HardeningMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_credentials=False,
+    allow_credentials=True,           # the session cookie; only for the origins listed above
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-QG-Client"],
     max_age=3600,
 )
 
@@ -896,7 +898,7 @@ class LoginRequest(BaseModel):
     password: str = Field(max_length=128)
 
 class PasswordChangeRequest(BaseModel):
-    current_password: str = Field(max_length=128)
+    current_password: str = Field("", max_length=128)      # not needed if none is set, as after Google sign-in
     new_password:     str = Field(max_length=128)
 
 class ScanRequest(BaseModel):
@@ -973,9 +975,32 @@ def api_errors(where: str):
         raise _server_error(where, exc)
 
 
+# Scans read much and compute much. Beyond this many at once, people are asked to come back instead of
+# everyone's scan becoming slow or the server running out of memory.
+SCAN_SLOTS = threading.BoundedSemaphore(int(os.getenv("MAX_SCANS_AT_ONCE", "2")))
+DOWNLOAD_SLOTS = threading.BoundedSemaphore(int(os.getenv("MAX_DOWNLOADS_AT_ONCE", "3")))
+SLOT_WAIT_SECONDS = 5
+
+
+@contextmanager
+def slot(slots: threading.BoundedSemaphore):
+    if not slots.acquire(timeout=SLOT_WAIT_SECONDS):
+        raise HTTPException(status_code=503, detail="Many scans are running right now. Please try again in a minute.")
+    try:
+        yield
+    finally:
+        slots.release()
+
+
 @contextmanager
 def extracted(content: bytes, single_root: bool = False):
-    """Extract an archive to a private temp directory that is always removed."""
+    """Extract an archive to a private temp directory that is always removed. Holds a scan slot meanwhile."""
+    with slot(SCAN_SLOTS), _extracted(content, single_root) as folder:
+        yield folder
+
+
+@contextmanager
+def _extracted(content: bytes, single_root: bool):
     temp_dir = tempfile.mkdtemp(prefix="qg-")
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
@@ -998,7 +1023,7 @@ def _read_upload(file: UploadFile) -> bytes:
 
 def _download_github_zip(github_url: str, github_token: Optional[str] = None):
     owner, repo = parse_github_url(github_url)
-    headers = {"User-Agent": "QuantumGuard/3.0.0"}
+    headers = {"User-Agent": "QuantumGuard/4.0.0"}
     if github_token:
         # Private repositories need the API; the token has its own rate limit.
         headers.update(Accept="application/vnd.github+json", Authorization=f"token {github_token}")
@@ -1009,7 +1034,7 @@ def _download_github_zip(github_url: str, github_token: Optional[str] = None):
         url = f"https://codeload.github.com/{owner}/{repo}/zip/HEAD"
 
     # requests drops the Authorization header when GitHub redirects to its download host.
-    with requests.get(url, headers=headers, timeout=30, stream=True) as resp:
+    with slot(DOWNLOAD_SLOTS), requests.get(url, headers=headers, timeout=30, stream=True) as resp:
         if resp.status_code != 200:
             logger.warning("GitHub download refused: HTTP %s", resp.status_code)
             if resp.status_code == 429 or resp.headers.get("X-RateLimit-Remaining") == "0":
@@ -1024,10 +1049,10 @@ def _download_github_zip(github_url: str, github_token: Optional[str] = None):
 
 
 def _record_scan(request: Request, identity: Optional[dict], target: str,
-                 score: int, findings: int, scan_type: str) -> None:
-    """Save to history. Google sign-ins keep their history in Firestore (written by the UI)."""
-    if not identity or identity["kind"] == "firebase":
-        return
+                 score: int, findings: int, scan_type: str, report: Optional[dict] = None) -> Optional[str]:
+    """Save to history and return the scan id. Demo and anonymous scans are not saved."""
+    if not identity or identity.get("is_demo"):
+        return None
     if identity["kind"] == "api_key":
         org_id, user_id = identity["org_id"], None
     else:
@@ -1035,8 +1060,9 @@ def _record_scan(request: Request, identity: Optional[dict], target: str,
         org_id = org["id"] if org and can(org["role"], Perm.SCAN_RUN) else None
         user_id = identity["id"]
         db_increment_scan_count(identity["email"])
-    db_save_scan(user_id, identity["email"], target, score, findings, scan_type, org_id=org_id)
+    scan_id = db_save_scan(user_id, identity["email"], target, score, findings, scan_type, org_id=org_id, report=report)
     audit(request, f"scan.{scan_type}", identity, org_id, target)
+    return scan_id
 
 
 TIMEOUT_WARNING = "Scan stopped at the time limit. Results are partial, so the score may be too high."
@@ -1085,32 +1111,38 @@ def _build_top_findings(findings):
 # AUTH ENDPOINTS
 # ============================================================
 
-def _session(user: dict) -> dict:
-    return {
-        "access_token": create_access_token(user), "token_type": "bearer",
-        "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        "user": {k: user.get(k) for k in ("id", "email", "name", "plan", "scan_count")},
-    }
+def _session(request: Request, user: dict, how: str = "password") -> dict:
+    """Start a session. Our own site gets it as a cookie its scripts cannot read; programs get a token."""
+    sid = sessions.start(user["id"], request, how)
+    token = tokens.sign({"sub": user["id"], "sid": sid, "tv": user.get("token_version") or 0}, sessions.AUDIENCE, sessions.WHOLE)
+    body = {"expires_in": int(sessions.WHOLE.total_seconds()), "idle_timeout": int(sessions.IDLE.total_seconds()),
+            "user": {k: user.get(k) for k in ("id", "email", "name", "plan", "scan_count")}}
+    if request.headers.get("x-qg-client") == "web":
+        request.state.session_cookie = token
+        return body
+    return {"access_token": token, "token_type": "bearer", **body}
 
 
 def _bump_token_version(user: dict, new_hash: Optional[str] = None) -> dict:
-    """Invalidate every token already issued to this user."""
+    """End every session of this user."""
+    sessions.end(user["id"])
     if db_pool is None:
         stored = USERS_MEMORY[user["email"]]
         stored["token_version"] = (stored.get("token_version") or 0) + 1
         if new_hash:
             stored["hashed_password"] = new_hash
         return stored
-    with db_cursor() as cur:
-        cur.execute("""UPDATE users SET token_version = token_version + 1,
-                              hashed_password = COALESCE(%s, hashed_password)
-                       WHERE id = %s RETURNING *""", (new_hash, user["id"]))
+    with system_cursor() as cur:
+        if new_hash:
+            accounts.set_password(cur, user["id"], new_hash)
+            cur.execute("UPDATE users SET password_set = TRUE WHERE id = %s", (user["id"],))
+        cur.execute("UPDATE users SET token_version = token_version + 1 WHERE id = %s RETURNING *", (user["id"],))
         return dict(cur.fetchone())
 
 
 @app.post("/auth/register", tags=["Auth"])
 @limiter.limit("10/hour")
-def register(request: Request, body: RegisterRequest):
+def register(request: Request, body: RegisterRequest, tasks: BackgroundTasks):
     email = body.email.lower().strip()
     if len(body.password) < 8:
         raise HTTPException(status_code=400, detail=friendly_error("Password must be at least"))
@@ -1130,19 +1162,23 @@ def register(request: Request, body: RegisterRequest):
     except psycopg2.errors.UniqueViolation:
         raise HTTPException(status_code=409, detail=friendly_error("Email already registered"))
     audit(request, "auth.register", user)
-    return _session(user)
+    tasks.add_task(accounts.send_verification, user)
+    return _session(request, user)
 
 
 @app.post("/auth/login", tags=["Auth"])
 @limiter.limit("20/hour")
 def login(request: Request, body: LoginRequest):
-    user = db_get_user(body.email.lower().strip())
-    valid = verify_password(body.password, user["hashed_password"] if user else _DUMMY_HASH)
+    email = body.email.lower().strip()
+    sessions.refuse_guessing(email, request)
+    user = db_get_user(email)
+    valid = verify_password(body.password, accounts.password_hash(user) if user else _DUMMY_HASH)
     if not user or not valid:
+        sessions.count_failure(email, request)
         audit(request, "auth.login", user, outcome="denied")
         raise HTTPException(status_code=401, detail=friendly_error("Invalid email or password"))
-    audit(request, "auth.login", user)
-    return _session(user)
+    sessions.forget_failures(email, request)
+    return accounts.finish_login(request, user)
 
 
 @app.get("/auth/me", tags=["Auth"])
@@ -1150,23 +1186,32 @@ def get_me(current_user: dict = Depends(get_current_user)):
     user_data = {k: current_user[k] for k in
                  ("id", "email", "name", "plan", "scan_count", "created_at")
                  if k in current_user}
+    user_data.update(email_verified=bool(current_user.get("email_verified_at")), two_step=bool(current_user.get("totp_enabled_at")),
+                     password_set=current_user.get("password_set", True), is_demo=bool(current_user.get("is_demo")),
+                     email_alerts=current_user.get("email_alerts", True), email_ready=mailer.configured(), google_linked=accounts.google_linked(current_user["id"]),
+                     platform_admin=current_user["email"] in os.getenv("PLATFORM_ADMIN_EMAILS", "").lower().replace(" ", "").split(","))
     org = db_get_membership(current_user["id"])
     if org:
         user_data["org"] = {"id": org["id"], "name": org["name"], "slug": org["slug"], "role": org["role"]}
     return user_data
 
 
-@app.post("/auth/refresh", tags=["Auth"])
-@limiter.limit("30/hour")
-def refresh_token(request: Request, current_user: dict = Depends(get_current_user)):
-    return {"access_token": create_access_token(current_user), "token_type": "bearer"}
+@app.post("/auth/logout", tags=["Auth"])
+def logout(request: Request, current_user: dict = Depends(get_current_user)):
+    """End this session on the server, not only in the browser."""
+    sessions.end(current_user["id"], only=current_user["session"]["id"])
+    request.state.session_cookie = ""
+    audit(request, "auth.logout", current_user)
+    return {"message": "Signed out."}
 
 
 @app.post("/auth/logout-all", tags=["Auth"])
 @limiter.limit("10/hour")
 def logout_all(request: Request, current_user: dict = Depends(get_current_user)):
     """Sign out everywhere, including any stolen token."""
+    accounts.not_demo(current_user)
     _bump_token_version(current_user)
+    request.state.session_cookie = ""
     audit(request, "auth.logout_all", current_user)
     return {"message": "Signed out on all devices."}
 
@@ -1175,14 +1220,13 @@ def logout_all(request: Request, current_user: dict = Depends(get_current_user))
 @limiter.limit("5/hour")
 def change_password(request: Request, body: PasswordChangeRequest,
                     current_user: dict = Depends(get_current_user)):
-    if not verify_password(body.current_password, current_user["hashed_password"]):
-        audit(request, "auth.change_password", current_user, outcome="denied")
-        raise HTTPException(status_code=403, detail="Current password is incorrect.")
+    accounts.not_demo(current_user)
+    accounts.prove(request, {"password_set": True, **current_user}, body.current_password)
     if len(body.new_password) < 8:
         raise HTTPException(status_code=400, detail=friendly_error("Password must be at least"))
     user = _bump_token_version(current_user, hash_password(body.new_password))
     audit(request, "auth.change_password", current_user)
-    return _session(user)
+    return _session(request, user, current_user["session"]["how"])
 
 
 @app.get("/auth/history", tags=["Auth"])
@@ -1214,10 +1258,10 @@ def _need_db() -> None:
 @app.post("/org/create", tags=["Org"])
 @limiter.limit("5/hour")
 def org_create(request: Request, body: OrgCreateRequest, current_user: dict = Depends(get_current_user)):
-    _need_db()
+    _need_db(), accounts.not_demo(current_user), accounts.need_verified(current_user)
     name = body.name.strip()
     org_id, slug = str(uuid.uuid4()), _make_slug(name)
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         _lock_user_without_org(cur, current_user["id"])
         cur.execute("INSERT INTO organizations (id, name, slug, owner_id, plan) VALUES (%s, %s, %s, %s, 'free')",
                     (org_id, name, slug, current_user["id"]))
@@ -1232,12 +1276,15 @@ def org_create(request: Request, body: OrgCreateRequest, current_user: dict = De
 
 @app.post("/org/invite", tags=["Org"])
 @limiter.limit("20/hour")
-def org_invite(request: Request, body: OrgInviteRequest, ctx: dict = Depends(require(Perm.MEMBER_INVITE))):
+def org_invite(request: Request, body: OrgInviteRequest, tasks: BackgroundTasks, ctx: dict = Depends(require(Perm.MEMBER_INVITE))):
     """Create an invitation. Nobody joins, or shares scans, until they accept it."""
+    accounts.not_demo(ctx["user"]), accounts.need_verified(ctx["user"])
     if body.role not in ASSIGNABLE_ROLES:
         raise HTTPException(status_code=400, detail=f"Role must be one of: {', '.join(sorted(ASSIGNABLE_ROLES))}.")
     if body.role == "admin" and not can(ctx["role"], Perm.ADMIN_MANAGE):
         raise HTTPException(status_code=403, detail="Only the organisation owner can invite admins.")
+    if body.role == "admin":
+        sessions.need_fresh(ctx["user"])
     email, org = body.email.lower().strip(), ctx["org"]
     invite_id = str(uuid.uuid4())
     with db_cursor() as cur:
@@ -1253,17 +1300,22 @@ def org_invite(request: Request, body: OrgInviteRequest, ctx: dict = Depends(req
         """, (invite_id, org["id"], email, body.role, ctx["user"]["id"]))
         invite_id = cur.fetchone()["id"]
     audit(request, "org.invite", ctx["user"], org["id"], f"invitation:{invite_id} role:{body.role}")
+    tasks.add_task(mailer.send, email, f"Join {org['name']} on QuantumGuard",
+                   [f"{ctx['user'].get('name') or ctx['user']['email']} invited you to join {org['name']} as {body.role}.",
+                    "Sign in or create an account with this address, then accept the invitation. It expires in 7 days."],
+                   ("Open QuantumGuard", f"{mailer.SITE}/app/team"))
     # Same answer whether or not the address has an account.
-    return {"message": f"Invitation created for {email}. They can accept it on their Organization page.",
+    how = "We sent them an e-mail." if mailer.configured() else "Ask them to sign in with this address and open the Team page."
+    return {"message": f"{email} is invited. {how}",
             "invitation_id": invite_id}
 
 
 @app.get("/org/invitations", tags=["Org"])
 def my_invitations(current_user: dict = Depends(get_current_user)):
     """Invitations waiting for the signed-in user."""
-    if db_pool is None:
-        return {"invitations": []}
-    with db_cursor() as cur:
+    if db_pool is None or not current_user.get("email_verified_at"):
+        return {"invitations": []}          # who invited this address is not shown to someone who has not proven it
+    with system_cursor() as cur:
         cur.execute("""
             SELECT i.id, i.role, i.expires_at, o.name AS org_name, u.email AS invited_by
             FROM org_invitations i JOIN organizations o ON o.id = i.org_id
@@ -1277,10 +1329,10 @@ def my_invitations(current_user: dict = Depends(get_current_user)):
 @limiter.limit("20/hour")
 def answer_invitation(request: Request, invitation_id: str, decision: str,
                       current_user: dict = Depends(get_current_user)):
-    _need_db()
+    _need_db(), accounts.need_verified(current_user)
     if decision not in ("accept", "decline"):
         raise HTTPException(status_code=404, detail="Not Found")
-    with db_cursor() as cur:
+    with system_cursor() as cur:
         cur.execute("""SELECT * FROM org_invitations WHERE id = %s AND email = %s
                        AND status = 'pending' AND expires_at > NOW() FOR UPDATE""",
                     (invitation_id, current_user["email"]))
@@ -1315,6 +1367,15 @@ def org_me(ctx: dict = Depends(require(Perm.ORG_READ))):
     }
 
 
+_KEYS_NOTE = " API keys they created were revoked: {}. Create new ones where they were used."
+
+
+def _revoke_keys(cur, org_id: str, user_id: str) -> int:
+    """Whoever created a key has seen it, so it stops working when they may no longer manage keys."""
+    cur.execute("UPDATE api_keys SET revoked_at = NOW() WHERE org_id = %s AND created_by = %s AND revoked_at IS NULL", (org_id, user_id))
+    return cur.rowcount
+
+
 def _find_member(cur, org_id: str, email: str) -> dict:
     cur.execute("SELECT * FROM org_members WHERE org_id = %s AND user_email = %s FOR UPDATE",
                 (org_id, email.lower().strip()))
@@ -1330,15 +1391,18 @@ def org_change_role(request: Request, email: str, body: RoleRequest,
                     ctx: dict = Depends(require(Perm.ADMIN_MANAGE))):
     if body.role not in ASSIGNABLE_ROLES:
         raise HTTPException(status_code=400, detail=f"Role must be one of: {', '.join(sorted(ASSIGNABLE_ROLES))}.")
+    if body.role == "admin":
+        sessions.need_fresh(ctx["user"])
     org = ctx["org"]
     with db_cursor() as cur:
         member = _find_member(cur, org["id"], email)
         if member["user_id"] == org["owner_id"]:
             raise HTTPException(status_code=400, detail="The owner's role cannot be changed.")
         cur.execute("UPDATE org_members SET role = %s WHERE id = %s", (body.role, member["id"]))
+        keys = 0 if can(body.role, Perm.APIKEY_MANAGE) else _revoke_keys(cur, org["id"], member["user_id"])
     audit(request, "org.role_change", ctx["user"], org["id"],
           f"user:{member['user_id']} {member['role']}->{body.role}")
-    return {"message": f"{member['user_email']} is now {body.role}."}
+    return {"message": f"{member['user_email']} is now {body.role}.{_KEYS_NOTE.format(keys) if keys else ''}"}
 
 
 @app.delete("/org/member/{email}", tags=["Org"])
@@ -1353,9 +1417,12 @@ def org_remove_member(request: Request, email: str, ctx: dict = Depends(require(
         needed = Perm.ADMIN_MANAGE if member["role"] == "admin" else Perm.MEMBER_REMOVE
         if member["user_id"] != ctx["user"]["id"] and not can(ctx["role"], needed):
             raise HTTPException(status_code=403, detail="Your role does not allow this action.")
+        # Last, because someone who leaves can no longer reach the organization's rows after it
+        keys = _revoke_keys(cur, org["id"], member["user_id"])
+        cur.execute("UPDATE plan_tasks SET owner_id = NULL WHERE org_id = %s AND owner_id = %s", (org["id"], member["user_id"]))
         cur.execute("DELETE FROM org_members WHERE id = %s", (member["id"],))
     audit(request, "org.member_remove", ctx["user"], org["id"], f"user:{member['user_id']}")
-    return {"message": f"{member['user_email']} removed from '{org['name']}'."}
+    return {"message": f"{member['user_email']} removed from '{org['name']}'.{_KEYS_NOTE.format(keys) if keys else ''}"}
 
 
 @app.get("/org/scans", tags=["Org"])
@@ -1376,6 +1443,7 @@ def list_api_keys(ctx: dict = Depends(require(Perm.APIKEY_MANAGE))):
 @app.post("/org/api-keys", tags=["Org"], status_code=201)
 @limiter.limit("20/hour")
 def create_api_key(request: Request, body: ApiKeyRequest, ctx: dict = Depends(require(Perm.APIKEY_MANAGE))):
+    sessions.need_fresh(ctx["user"])
     key, prefix, key_hash = org_keys.generate()
     key_id = str(uuid.uuid4())
     with db_cursor() as cur:
@@ -1418,32 +1486,41 @@ def org_audit_log(ctx: dict = Depends(require(Perm.AUDIT_READ)),
 
 @app.get("/")
 def root():
-    return {"message": "QuantumGuard API is running!", "version": "3.0.0",
+    return {"message": "QuantumGuard API is running!", "version": "4.0.0",
             "company": "Mangsri QuantumGuard LLC", "website": "https://quantumguard.site",
             "standards": ["NIST FIPS 203", "NIST FIPS 204", "NIST FIPS 205"],
             "db": "postgresql" if db_pool else "memory"}
 
 
+_db_seen = 0.0
+
+
 @app.get("/health")
 def health():
-    if db_pool:
+    """Asks the database at most once an hour while it is well, so an uptime check does not keep it awake."""
+    global _db_seen
+    if db_pool and (not _db_seen or time.monotonic() - _db_seen > 3600):
         try:
-            with db_cursor() as cur:
+            with system_cursor() as cur:
                 cur.execute("SELECT 1")
+            _db_seen = time.monotonic()
         except Exception:
-            return JSONResponse({"status": "unhealthy", "version": "3.0.0", "db": "unreachable"}, status_code=503)
-    return {"status": "healthy", "version": "3.0.0", "tool": "QuantumGuard",
-            "db": "postgresql" if db_pool else "memory (no DATABASE_URL set)"}
+            _db_seen = 0.0
+            return JSONResponse({"status": "unhealthy", "version": "4.0.0", "db": "unreachable"}, status_code=503)
+    return {"status": "healthy", "version": "4.0.0", "tool": "QuantumGuard", "environment": ENVIRONMENT,
+            "db": "postgresql" if db_pool else "memory (no DATABASE_URL set)",
+            "tenant_isolation": "database" if tenants_isolated else "application only",
+            "pqc_handshake_check": "available" if can_verify() else "unavailable: needs OpenSSL 3.5 or later"}
 
 
-def _code_report(root_dir: str, findings: list, start: float) -> dict:
+def _code_report(root_dir: str, findings: list, start: float, stats: dict) -> dict:
     """The result block shared by every code scan."""
     score = calculate_score(findings)
     sev, conf = _summarize_findings(findings)
     return {
         "quantum_readiness_score": score,
         "score_explanation":       generate_score_explanation(findings, score),
-        "scan_summary":            generate_scan_summary(root_dir, findings, start),
+        "scan_summary":            generate_scan_summary(root_dir, findings, start, stats),
         "total_findings":          len(findings),
         "severity_summary":        sev, "confidence_summary": conf,
         "top_findings":            _build_top_findings(findings),
@@ -1453,13 +1530,50 @@ def _code_report(root_dir: str, findings: list, start: float) -> dict:
     }
 
 
+def scan_folder(root_dir: str) -> tuple[dict, list]:
+    """Full report for a folder of code: used by scheduled checks and the demo."""
+    start, stats = time.time(), {}
+    findings = scan_directory(root_dir, stats)
+    return _finish(_code_report(root_dir, findings, start, stats), stats), accepted_algorithms(root_dir)
+
+
+def scan_repository(github_url: str) -> tuple[dict, list]:
+    content, _, _ = _download_github_zip(github_url)
+    with extracted(content, single_root=True) as root_dir:
+        return scan_folder(root_dir)
+
+
+def _save_code(request: Request, identity: Optional[dict], target: str, kind: str, result: dict, root_dir: str) -> dict:
+    """Add the inventory, save the report for signed-in people, and return it with its id."""
+    from services.store import code_report
+    accepted = accepted_algorithms(root_dir)
+    scan_id = _record_scan(request, identity, target, result["quantum_readiness_score"], result["total_findings"],
+                           kind, code_report(result, accepted))
+    return {**result, "accepted_algorithms": accepted, "scan_id": scan_id}
+
+
+def _coverage(stats: dict) -> dict:
+    return {k: stats[k] for k in ("unresolved", "unresolved_count", "indirect_complete", "complete", "files_scanned", "files_ignored", "skipped", "skipped_count", "folders_skipped", "timed_out", "file_limit_reached")}
+
+
 def _finish(result: dict, stats: dict) -> dict:
+    """Attach what was not read, and say it in words. A partial scan must never look like a clean one."""
+    result["coverage"] = _coverage(stats)
+    notes = []
     if stats.get("timed_out"):
-        result["warning"] = TIMEOUT_WARNING
-    elif stats.get("file_limit_reached"):
-        result["warning"] = f"Only the first {stats['files_scanned']} files were scanned, so the score may be too high."
-    elif stats.get("files_ignored"):
-        result["warning"] = f"{stats['files_ignored']} file(s) were excluded by .quantumguardignore."
+        notes.append(TIMEOUT_WARNING)
+    if stats.get("file_limit_reached"):
+        notes.append(f"Only the first {stats['files_scanned']} files were scanned, so the score may be too high.")
+    if stats.get("skipped_count"):
+        notes.append(f"{stats['skipped_count']} source file(s) were not read, or only partly, so the score may be too high. The report lists them.")
+    if stats.get("unresolved_count"):
+        notes.append(f"{stats['unresolved_count']} call(s) choose their algorithm in a way we could not follow, for example from a setting. The report lists them: please check these yourself.")
+    if stats.get("indirect_complete") is False:
+        notes.append("The project was too large to follow every algorithm name through the code, so indirect uses may be missing.")
+    if stats.get("files_ignored"):
+        notes.append(f"{stats['files_ignored']} file(s) were excluded by .quantumguardignore.")
+    if notes:
+        result["warning"] = " ".join(notes)
     return result
 
 
@@ -1480,7 +1594,7 @@ def scan(request: Request, body: ScanRequest, x_api_key: str = Header(...)):
     with api_errors("scan"):
         findings = scan_directory(target, stats)
         audit(request, "scan.local", target=os.path.relpath(target, allowed))
-        return _finish(_code_report(target, findings, start), stats)
+        return _finish(_code_report(target, findings, start, stats), stats)
 
 
 @app.post("/public-scan-zip")
@@ -1491,9 +1605,9 @@ def public_scan_zip(request: Request, file: UploadFile = File(...),
     start, stats = time.time(), {}
     with api_errors("public_scan_zip"), extracted(_read_upload(file)) as root_dir:
         findings = scan_directory(root_dir, stats)
-        report = _code_report(root_dir, findings, start)
-        _record_scan(request, identity, file.filename, report["quantum_readiness_score"], len(findings), "zip")
-        return _finish({"filename": file.filename, **report}, stats)
+        report = _code_report(root_dir, findings, start, stats)
+        return _save_code(request, identity, (file.filename or "upload.zip")[:200], "zip",
+                          _finish({"filename": file.filename, **report}, stats), root_dir)
 
 
 @app.post("/scan-github")
@@ -1506,16 +1620,14 @@ def scan_github(request: Request, body: GitScanRequest,
         content, owner, repo = _download_github_zip(body.github_url, body.github_token)
         with extracted(content, single_root=True) as root_dir:
             findings = scan_directory(root_dir, stats)
-            report = _code_report(root_dir, findings, start)
-            _record_scan(request, identity, body.github_url, report["quantum_readiness_score"],
-                         len(findings), "github")
-            return _finish({
+            report = _code_report(root_dir, findings, start, stats)
+            return _save_code(request, identity, f"{owner}/{repo}", "github", _finish({
                 "github_url": body.github_url, "repo": f"{owner}/{repo}", **report,
-                "meta": {"tool": "QuantumGuard v3.0.0",
+                "meta": {"tool": "QuantumGuard v4.0.0",
                          "standards": ["NIST FIPS 203", "NIST FIPS 204", "NIST FIPS 205"],
                          "company": "Mangsri QuantumGuard LLC",
                          "website": "https://quantumguard.site"},
-            }, stats)
+            }, stats), root_dir)
 
 
 @app.post("/scan-dependencies")
@@ -1538,7 +1650,7 @@ def scan_dependencies_endpoint(request: Request, body: GitScanRequest,
                            min(sev.get("HIGH", 0) * 8, 24) +
                            min(sev.get("MEDIUM", 0) * 3, 9))
             combined_score = max(0, code_score - dep_penalty)
-            _record_scan(request, identity, body.github_url, combined_score,
+            _record_scan(request, identity, f"{owner}/{repo}", combined_score,
                          len(code_findings) + dep_result["vulnerable_count"], "dependency")
             return _finish({
                 "github_url":     body.github_url,
@@ -1551,7 +1663,7 @@ def scan_dependencies_endpoint(request: Request, body: GitScanRequest,
                 "dependency_summary":      generate_dependency_summary(dep_result),
                 "total_code_findings":     len(code_findings),
                 "code_score_explanation":  generate_score_explanation(code_findings, code_score),
-                "code_scan_summary":       generate_scan_summary(root_dir, code_findings, start),
+                "code_scan_summary":       generate_scan_summary(root_dir, code_findings, start, stats),
                 "code_findings":           code_findings[:50],
                 "meta": {
                     "tool":      "QuantumGuard Dependency Scanner v1.0",
@@ -1579,7 +1691,10 @@ def check_agility(request: Request, body: GitScanRequest,
 def analyze_tls(request: Request, body: TLSRequest,
                 identity: Optional[dict] = Depends(get_optional_identity)):
     with api_errors("analyze_tls"):
-        return _analyze_tls_domain(body.domain)
+        from services.store import tls_report
+        result = _analyze_tls_domain(body.domain)
+        scan_id = _record_scan(request, identity, result["domain"], result["tls_score"], len(result["issues"]), "tls", tls_report(result))
+        return {**result, "scan_id": scan_id}
 
 
 @app.post("/unified-risk")
@@ -1594,7 +1709,7 @@ def unified_risk(request: Request, body: UnifiedRiskRequest,
         content, owner, repo = _download_github_zip(body.github_url, body.github_token)
         with extracted(content, single_root=True) as root_dir:
             findings = scan_directory(root_dir, stats)
-            report = _code_report(root_dir, findings, start)
+            report = _code_report(root_dir, findings, start, stats)
             agility_result = check_crypto_agility(root_dir)
         tls_result = tls_error = None
         if body.domain:
@@ -1602,7 +1717,7 @@ def unified_risk(request: Request, body: UnifiedRiskRequest,
                 tls_result = _analyze_tls_domain(body.domain)
             except (BlockedTarget, TLSCheckError) as exc:
                 tls_error = friendly_error(str(exc))
-        _record_scan(request, identity, body.github_url, report["quantum_readiness_score"],
+        _record_scan(request, identity, f"{owner}/{repo}", report["quantum_readiness_score"],
                      len(findings), "unified")
         return _finish({
             "repo": f"{owner}/{repo}", "github_url": body.github_url, "domain": body.domain,
@@ -1614,7 +1729,7 @@ def unified_risk(request: Request, body: UnifiedRiskRequest,
             "tls_error":       tls_error,
             "finding_summary": {"total": len(findings), "severity_summary": report["severity_summary"]},
             "top_findings":    report["top_findings"],
-            "meta": {"tool": "QuantumGuard Unified Risk Engine v3.0.0",
+            "meta": {"tool": "QuantumGuard Unified Risk Engine v4.0.0",
                      "company": "Mangsri QuantumGuard LLC"},
         }, stats)
 
@@ -1632,11 +1747,11 @@ def ai_fix(request: Request, body: AIFixRequest):
     return {"fix": fix, "vulnerability": vuln, "replacement": replacement}
 
 
-_badge_cache: dict[str, tuple[float, Optional[int]]] = {}
+_badge_cache: dict[str, tuple[float, tuple[Optional[int], bool]]] = {}
 
 
-def _badge_score(owner: str, repo: str) -> Optional[int]:
-    """Score for the badge, cached for an hour: badges load on every README view."""
+def _badge_score(owner: str, repo: str) -> tuple[Optional[int], bool]:
+    """Score for the badge and whether every file was read, cached for an hour: badges load on every README view."""
     name = f"{owner}/{repo}".lower()
     cached = _badge_cache.get(name)
     if cached and cached[0] > time.monotonic():
@@ -1644,9 +1759,10 @@ def _badge_score(owner: str, repo: str) -> Optional[int]:
     try:
         content, _, _ = _download_github_zip(f"https://github.com/{owner}/{repo}")
         with extracted(content, single_root=True) as root_dir:
-            score, ttl = calculate_score(scan_directory(root_dir)), 3600
+            stats: dict = {}
+            score, ttl = (calculate_score(scan_directory(root_dir, stats)), stats["complete"]), 3600
     except Exception:
-        score, ttl = None, 300
+        score, ttl = (None, False), 300
     if len(_badge_cache) > 1000:
         _badge_cache.clear()
     _badge_cache[name] = (time.monotonic() + ttl, score)
@@ -1656,11 +1772,12 @@ def _badge_score(owner: str, repo: str) -> Optional[int]:
 @app.get("/badge/{owner}/{repo}")
 @limiter.limit("30/minute")
 def get_badge(request: Request, owner: str, repo: str):
-    score = _badge_score(owner, repo)
+    score, whole = _badge_score(owner, repo)
     if score is None: color = "#6b7280"; lc = "#4b5563"; rt = "unknown"
-    elif score >= 80: color = "#16a34a"; lc = "#15803d"; rt = f"{score}/100 low risk"
-    elif score >= 50: color = "#d97706"; lc = "#b45309"; rt = f"{score}/100 at risk"
-    else:             color = "#dc2626"; lc = "#b91c1c"; rt = f"{score}/100 vulnerable"
+    elif not whole:   color = "#6b7280"; lc = "#4b5563"; rt = f"{score}/100 partial scan"
+    elif score >= 80: color = "#16a34a"; lc = "#15803d"; rt = f"{score}/100"
+    elif score >= 50: color = "#d97706"; lc = "#b45309"; rt = f"{score}/100"
+    else:             color = "#dc2626"; lc = "#b91c1c"; rt = f"{score}/100"
     lt = "QuantumGuard"; lw = len(lt) * 7 + 20; rw = len(rt) * 7 + 20; tw = lw + rw
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{tw}" height="20">'
            f'<g><rect width="{lw}" height="20" fill="{lc}"/>'
@@ -1679,9 +1796,10 @@ def export_cbom(request: Request, body: GitScanRequest,
     with api_errors("export_cbom"):
         content, owner, repo = _download_github_zip(body.github_url, body.github_token)
         with extracted(content, single_root=True) as root_dir:
-            findings = scan_directory(root_dir)
-            readiness = assess_pqc_readiness(root_dir, findings)
-        return generate_cbom(findings, repo=f"{owner}/{repo}", score=calculate_score(findings), readiness=readiness)
+            stats: dict = {}
+            findings = scan_directory(root_dir, stats)
+            readiness, accepted = assess_pqc_readiness(root_dir, findings), accepted_algorithms(root_dir)
+        return generate_cbom(findings, repo=f"{owner}/{repo}", score=calculate_score(findings), readiness=readiness, accepted=accepted, coverage=stats)
 
 
 @app.post("/export-cbom-zip")
@@ -1690,9 +1808,10 @@ def export_cbom(request: Request, body: GitScanRequest,
 def export_cbom_zip(request: Request, file: UploadFile = File(...),
                     identity: Optional[dict] = Depends(get_optional_identity)):
     with api_errors("export_cbom_zip"), extracted(_read_upload(file)) as root_dir:
-        findings = scan_directory(root_dir)
+        stats: dict = {}
+        findings = scan_directory(root_dir, stats)
         return generate_cbom(findings, repo=file.filename, score=calculate_score(findings),
-                             readiness=assess_pqc_readiness(root_dir, findings))
+                             readiness=assess_pqc_readiness(root_dir, findings), accepted=accepted_algorithms(root_dir), coverage=stats)
 
 
 # ============================================================
@@ -1716,36 +1835,22 @@ def _metadata_user(obj) -> Optional[str]:
 
 
 def _set_plan(user_id: str, plan: str, customer_id: Optional[str] = None) -> bool:
-    """Store the plan wherever this account lives. False if nothing was written."""
+    """Store the plan. False if there is no such account."""
     written = False
     if db_pool is not None:
-        with db_cursor() as cur:
+        with system_cursor() as cur:
             cur.execute("""UPDATE users SET plan = %s, stripe_customer_id = COALESCE(%s, stripe_customer_id)
                            WHERE id = %s""", (plan, customer_id, user_id))
             written = cur.rowcount > 0
-    if _firebase_ready and not written:
-        record = {"plan": plan, **({"stripeCustomerId": customer_id} if customer_id else {})}
-        fb_firestore.client().collection("users").document(user_id).set(record, merge=True)
-        _plan_cache.pop(user_id, None)
-        written = True
     return written
 
 
 def _customer_id(account: dict) -> Optional[str]:
-    if account.get("stripe_customer_id"):
-        return account["stripe_customer_id"]
-    if _firebase_ready:
-        doc = fb_firestore.client().collection("users").document(account["id"]).get()
-        return (doc.to_dict() or {}).get("stripeCustomerId")
-    return None
+    return account.get("stripe_customer_id")
 
 
 def _owned_subscriptions(account: dict, customer_id: Optional[str]) -> list:
-    """The customer's subscriptions that were really bought by this account.
-
-    The customer id may come from Firestore, which browsers can write to if its rules are
-    loose, so ownership is confirmed against Stripe before it is trusted.
-    """
+    """The customer's subscriptions that were really bought by this account, confirmed against Stripe."""
     if not customer_id:
         return []
     subs = stripe.Subscription.list(customer=customer_id, status="all", limit=20).data
@@ -1754,7 +1859,7 @@ def _owned_subscriptions(account: dict, customer_id: Optional[str]) -> list:
 
 @app.post("/create-checkout-session")
 @limiter.limit("5/minute")
-def create_checkout_session(request: Request, body: BillingBody, account: dict = Depends(get_account)):
+def create_checkout_session(request: Request, body: BillingBody, account: dict = Depends(get_current_user)):
     if not BILLING_ENABLED:
         raise HTTPException(status_code=403, detail="QuantumGuard is free during the beta. There is nothing to buy.")
     _need_stripe()
@@ -1812,7 +1917,7 @@ def _apply_stripe_event(request: Request, event) -> dict:
 
 @app.post("/refresh-plan")
 @limiter.limit("10/minute")
-def refresh_plan(request: Request, body: BillingBody, account: dict = Depends(get_account)):
+def refresh_plan(request: Request, body: BillingBody, account: dict = Depends(get_current_user)):
     """Confirm the plan with Stripe after checkout, without waiting for the webhook."""
     if stripe is None or not stripe.api_key:
         return {"plan": "free", "source": "stripe_not_configured"}
@@ -1836,7 +1941,7 @@ def refresh_plan(request: Request, body: BillingBody, account: dict = Depends(ge
 
 @app.post("/customer-portal")
 @limiter.limit("5/minute")
-def customer_portal(request: Request, body: BillingBody, account: dict = Depends(get_account)):
+def customer_portal(request: Request, body: BillingBody, account: dict = Depends(get_current_user)):
     _need_stripe()
     try:
         customer_id = _customer_id(account)
@@ -1853,21 +1958,13 @@ def customer_portal(request: Request, body: BillingBody, account: dict = Depends
 
 @app.post("/billing-info")
 @limiter.limit("10/minute")
-def billing_info(request: Request, body: BillingBody, account: dict = Depends(get_account)):
+def billing_info(request: Request, body: BillingBody, account: dict = Depends(get_current_user)):
     """Plan, next billing date and usage for the billing page."""
     result: dict = {
         "plan": account.get("plan") or "free", "next_billing_date": None,
         "scans_today": 0, "total_scans": account.get("scan_count") or 0,
         "scans_limit": DAILY_SCANS["free"], "subscription_status": None,
     }
-    if account["kind"] == "firebase" and _firebase_ready:
-        try:
-            data = fb_firestore.client().collection("users").document(account["id"]).get().to_dict() or {}
-            result["total_scans"] = data.get("totalScans", 0)
-            if data.get("lastScanDate") == datetime.date.today().strftime("%a %b %d %Y"):
-                result["scans_today"] = data.get("scansToday", 0)
-        except Exception as exc:
-            logger.warning("billing_info firestore error: %s", type(exc).__name__)
     if stripe is not None and stripe.api_key:
         try:
             for sub in _owned_subscriptions(account, _customer_id(account)):
@@ -1895,7 +1992,7 @@ def submit_rating(request: Request, body: RateRequest,
         _ratings_memory.append({"id": record_id, "rating": body.rating})
         del _ratings_memory[:-1000]
     else:
-        with api_errors("submit_rating"), db_cursor() as cur:
+        with api_errors("submit_rating"), system_cursor() as cur:
             cur.execute("INSERT INTO scan_ratings (id, user_id, scan_id, rating, comment) VALUES (%s, %s, %s, %s, %s)",
                         (record_id, identity["id"] if identity else None, body.scan_id, body.rating, body.comment))
     return {"ok": True, "id": record_id}
@@ -1907,7 +2004,18 @@ def ratings_summary(request: Request):
     if db_pool is None:
         ratings = [r["rating"] for r in _ratings_memory]
         return {"avg_rating": round(sum(ratings) / len(ratings), 1) if ratings else 0.0, "total": len(ratings)}
-    with api_errors("ratings_summary"), db_cursor() as cur:
+    with api_errors("ratings_summary"), system_cursor() as cur:
         cur.execute("SELECT ROUND(AVG(rating)::numeric, 1) AS avg_rating, COUNT(*) AS total FROM scan_ratings")
         row = cur.fetchone()
         return {"avg_rating": float(row["avg_rating"] or 0), "total": row["total"]}
+
+
+# ============================================================
+# SERVICES
+# ============================================================
+# Imported last: they add their endpoints to `app` and use the helpers defined above.
+
+from core import mailer, sessions  # noqa: E402
+from services import accounts, assets, business, plan, scans  # noqa: E402,F401
+
+app.add_exception_handler(sessions.Reauth, _ask_again)

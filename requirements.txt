@@ -161,6 +161,12 @@ starlette==1.11.2
     #   fastapi
 stripe==11.4.1
     # via -r requirements.in
+tree-sitter==0.27.0
+    # via -r requirements.in
+tree-sitter-java==0.23.5
+    # via -r requirements.in
+tree-sitter-typescript==0.23.2
+    # via -r requirements.in
 typing-extensions==4.16.0
     # via
     #   anyio

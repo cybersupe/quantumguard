@@ -526,26 +526,22 @@ def scan_python_ast(code: str, file_path: str) -> List[Dict[str, Any]]:
 
         # ── JWT unsafe decode ─────────────────────────────────
         if func_full_name.endswith("jwt.decode") or func_full_name == "jwt.decode":
-            has_algorithms_kwarg = False
             has_unsafe_option    = False
 
             for kw in node.keywords:
-                if kw.arg == "algorithms":
-                    has_algorithms_kwarg = True
-
                 if kw.arg == "options" and isinstance(kw.value, ast.Dict):
                     for k, v in zip(kw.value.keys, kw.value.values):
                         key_name = None
                         if isinstance(k, ast.Constant):
                             key_name = str(k.value).lower()
 
-                        if key_name and "verify" in key_name:
-                            # FIX-3: Flag any verify_* = False option
+                        if key_name == "verify_signature":
                             if isinstance(v, ast.Constant) and v.value is False:
                                 has_unsafe_option = True
 
-            if has_unsafe_option or not has_algorithms_kwarg:
-                confidence = "HIGH" if has_unsafe_option else "MEDIUM"
+            # A missing algorithms= is an error in PyJWT 2 and later, not an accepted "none"
+            if has_unsafe_option:
+                confidence = "HIGH"
                 findings.append(
                     _make_finding(
                         file_path, lines, lineno, CRYPTO_CALLS["jwt_decode"],

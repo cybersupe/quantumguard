@@ -164,7 +164,7 @@ def retry_request(group):
 
 
 @pytest.mark.parametrize("reply,expected", [
-    (retry_request(0x11EC), ("supported", "X25519MLKEM768")),
+    (retry_request(0x11EC), ("capable", "X25519MLKEM768")),
     (retry_request(0x001D), ("unknown", None)),
     (b"\x15\x03\x03\x00\x02\x02\x28", ("not_supported", None)),
     (b"", ("unknown", None)), (b"\x16\x03\x03\x00\x05\x02\x00\x00\x01\x00", ("unknown", None)),
@@ -183,7 +183,7 @@ def node_with_pqc():
 
 
 @pytest.mark.skipif(not node_with_pqc(), reason="needs Node.js built with OpenSSL 3.5+")
-@pytest.mark.parametrize("groups,expected", [("X25519MLKEM768:X25519", ("supported", "X25519MLKEM768")),
+@pytest.mark.parametrize("groups,expected", [("X25519MLKEM768:X25519", ("capable", "X25519MLKEM768")),
                                              ("X25519:P-256", ("not_supported", None))])
 def test_pqc_probe_against_a_real_openssl_server(tmp_path, groups, expected):
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", tmp_path / "k", "-out",
@@ -202,7 +202,9 @@ def test_pqc_probe_against_a_real_openssl_server(tmp_path, groups, expected):
 
 
 @pytest.mark.parametrize("version,cipher,bits,pqc,grade", [
-    ("TLSv1.3", "TLS_AES_256_GCM_SHA384", 256, "supported", "A+"),
+    ("TLSv1.3", "TLS_AES_256_GCM_SHA384", 256, "negotiated", "A+"),
+    ("TLSv1.3", "TLS_AES_256_GCM_SHA384", 256, "capable", "A"),
+    ("TLSv1.3", "TLS_AES_256_GCM_SHA384", 256, "supported", "A"),
     ("TLSv1.3", "TLS_AES_256_GCM_SHA384", 256, "not_supported", "A"),
     ("TLSv1.2", "ECDHE-RSA-AES256-GCM-SHA384", 256, "not_supported", "B"),
     ("TLSv1.2", "AES128-SHA", 128, "not_supported", "D"),
@@ -211,3 +213,20 @@ def test_pqc_probe_against_a_real_openssl_server(tmp_path, groups, expected):
 def test_tls_grades(version, cipher, bits, pqc, grade):
     result = tls_analyzer.score_tls(version, cipher, bits, pqc)
     assert tls_analyzer.grade_tls(result["score"], pqc, version, result["issues"])[0] == grade
+
+
+def test_unchecked_parts_are_left_out_of_the_unified_score():
+    from scanner.unified_risk_engine import calculate_unified_quantum_risk
+    result = calculate_unified_quantum_risk([], {"agility_score": 100}, None)
+    assert result["quantum_risk_score"] == 100 and result["component_scores"]["tls_score"] is None
+    result = calculate_unified_quantum_risk([], {"agility_score": 100}, {"tls_score": 0})
+    assert result["quantum_risk_score"] == 70
+
+
+def test_results_never_claim_safety():
+    from scanner.scan import generate_score_explanation
+    from scanner.unified_risk_engine import calculate_unified_quantum_risk
+    finding = {"vulnerability": "SHA1", "severity": "HIGH", "confidence": "MEDIUM", "file": "a.py"}
+    text = json.dumps([generate_score_explanation([], 100), generate_score_explanation([finding], 88),
+                       calculate_unified_quantum_risk([], {"agility_score": 100}, None)]).lower()
+    assert "quantum posture" not in text and "appears clean" not in text and "enterprise_pilot" not in text
