@@ -60,7 +60,7 @@ Sending limits depend on your Zoho plan. Zoho Mail is meant for people's own mai
 
 ## Check
 
-- [ ] Home page opens, and an old address such as `/features` leads to the right page
+- [ ] Home page opens, and an old address such as `/scanner` leads to the right page
 - [ ] Scan `psf/requests`; check a domain
 - [ ] Register with a new address. The e-mail arrives, and not in spam
 - [ ] Reset the password

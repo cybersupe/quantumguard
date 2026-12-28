@@ -35,6 +35,7 @@ Automatic accessibility checks find only part of the problems. Nobody has tested
 | Decision about the database after January 27, 2027 | Founder |
 | Zoho, Firebase and administrator settings (DEPLOYMENT.md) | Founder |
 | Push the branches and get green checks on GitHub | Founder |
+| Close the old EmailJS template or account: its key is public in Git history and in the live 3.0.0 site | Founder, after the release |
 
 ## Must happen before the first paying customer
 
