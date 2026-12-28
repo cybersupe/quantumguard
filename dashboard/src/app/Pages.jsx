@@ -18,7 +18,7 @@ export function Overview() {
     return (<>
       <Figures items={[["To replace for quantum", quantum, plural(d.repositories.length, "repository", "repositories")], ["Weak today", weak, "fix these first"], d.domains.length > 0 && ["Domains with post-quantum key exchange", `${d.domains.filter((x) => x.pqc === "supported").length} of ${d.domains.length}`], me.org && ["Plan", all ? `${done} of ${all}` : "Empty", all ? "tasks finished" : "add tasks from a scan"], me.org && ["Scheduled checks", d.assets.scheduled, plural(d.assets.total, "asset")]]} />
       {soon.length > 0 && <div className="note warn"><p>{soon.map((x) => `${x.target}: certificate expires in ${x.certificate_days} days`).join(". ")}.</p></div>}
-      {d.algorithms.length > 0 && <section><h2>What we found most</h2><div className="bars">{d.algorithms.slice(0, 8).map((a) => <div key={a.name} style={{ display: "contents" }}><span>{nameOf(a.name)}</span><span className="meter"><i className={a.quantum ? "q" : ""} style={{ width: `${(a.count / top) * 100}%` }} /></span><span className="right">{a.count}</span></div>)}</div><p className="hint">Yellow: replace before 2030. Dark: weak today.</p></section>}
+      {d.algorithms.length > 0 && <section><h2>What we found most</h2><div className="bars">{d.algorithms.slice(0, 8).map((a) => <div key={a.name} style={{ display: "contents" }}><span>{nameOf(a.name)}</span><span className="meter"><i className={a.quantum ? "q" : ""} style={{ width: `${(a.count / top) * 100}%` }} /></span><span className="right">{a.count}</span></div>)}</div><p className="hint">Yellow: replace by the end of 2030. Dark: weak today.</p></section>}
       {d.repositories.length > 0 && <section><h2>Code, lowest score first</h2><table className="table stackable"><thead><tr><th>Target</th><th className="num">Score</th><th className="num">For quantum</th><th className="num">All findings</th><th>Scanned</th></tr></thead><tbody>{d.repositories.slice(0, 10).map((r) => <tr key={r.id}><td data-label="Target"><Link to={`/app/scans/${r.id}`}>{r.target}</Link></td><td data-label="Score" className="num">{r.score}</td><td data-label="For quantum" className="num">{r.quantum}</td><td data-label="All findings" className="num">{r.findings}</td><td data-label="Scanned">{day(r.created_at)}</td></tr>)}</tbody></table></section>}
       {d.domains.length > 0 && <section><h2>Domains</h2><table className="table stackable"><thead><tr><th>Domain</th><th>Grade</th><th>Post-quantum key exchange</th><th>Certificate</th><th>Checked</th></tr></thead><tbody>{d.domains.slice(0, 10).map((r) => <tr key={r.id}><td data-label="Domain"><Link to={`/app/scans/${r.id}`}>{r.target}</Link></td><td data-label="Grade">{r.grade}</td><td data-label="Post-quantum"><span className={`tag ${r.pqc === "supported" ? "teal" : r.pqc === "unknown" ? "" : "amber"}`}>{PQC[r.pqc]}</span></td><td data-label="Certificate">{r.certificate_days != null ? `${r.certificate_days} days left` : "Unknown"}</td><td data-label="Checked">{day(r.created_at)}</td></tr>)}</tbody></table></section>}
     </>); }}</Load></>);
@@ -63,7 +63,7 @@ export function ScanDetail() {
       {ask && <Confirm title="Delete this scan?" text="The report is removed for everyone who can see it. This cannot be undone." label="Delete scan" onClose={() => setAsk(false)} onYes={() => act.run(async () => { await call(`/scans/${id}`, { method: "DELETE" }); go("/app/scans"); return {}; })} />}</>); }}</Load>);
 }
 
-const STATUS = { replace_now: ["Replace now", "red"], replace_2030: ["Replace before 2030", "amber"], unknown: ["Unknown", ""], acceptable: ["Fine to keep", "teal"], approved: ["Post-quantum", "teal"] };
+const STATUS = { replace_now: ["Replace now", "red"], replace_2030: ["Replace by end of 2030", "amber"], unknown: ["Unknown", ""], acceptable: ["Fine to keep", "teal"], approved: ["Post-quantum", "teal"] };
 export function Inventory() {
   const from = useApi("/inventory"), [open, setOpen] = useState(null), [status, setStatus] = useState("");
   return (<><Head title="Cryptographic inventory">Every algorithm in the newest scan of each target.</Head><Load from={from}>{(d) => {
@@ -93,7 +93,7 @@ export function Plan() {
 }
 function TaskMore({ task: t, edit, save, remove }) {
   const [note, setNote] = useState(t.note);
-  return (<div className="two"><div><p>{isQuantum(t.algorithm) ? "Quantum computers could break this. Replace it before 2030." : "This is weak today. Replace it first."}{t.replacement && ` Move to: ${t.replacement}.`}</p>{t.places.length > 0 && <p className="file">{t.places.map((p) => `${p.file}:${p.line}`).join(", ")}</p>}</div>
+  return (<div className="two"><div><p>{isQuantum(t.algorithm) ? "Quantum computers could break this. Replace it by the end of 2030." : "This is weak today. Replace it first."}{t.replacement && ` Move to: ${t.replacement}.`}</p>{t.places.length > 0 && <p className="file">{t.places.map((p) => `${p.file}:${p.line}`).join(", ")}</p>}</div>
     <div>{edit ? <><Field label="Notes">{(id) => <textarea id={id} value={note} maxLength={2000} onChange={(e) => setNote(e.target.value)} />}</Field><div className="row"><button className="btn slim" disabled={note === t.note} onClick={() => save(t, { note })}>Save notes</button><button className="btn plain slim" onClick={remove}>Remove task</button></div></> : <p>{t.note || "No notes."}</p>}</div></div>);
 }
 

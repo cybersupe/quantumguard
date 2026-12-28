@@ -1,27 +1,20 @@
 # Roadmap and tasks
 
-Effort is for one experienced developer and is an estimate. No dates are promised.
+Updated December 28, 2026. Effort is an estimate for one experienced developer. No dates are promised to customers.
 
-| # | Priority | Task | Who | Depends on | Effort | Done when |
-|---|---|---|---|---|---|---|
-| 1 | P0 | Back up the database and choose where it lives after January | Founder, DevOps | Decision on cost | 1 day | A restore has been tested |
-| 2 | P0 | Check and deploy Firestore rules | Security engineer | Firebase access | 1 day | A test user cannot change their plan or read others' scans |
-| 3 | P1 | Email verification and password reset | Full-stack | Email provider | 4 days | Unverified people cannot join an organization; tests pass |
-| 4 | P1 | Send reports from the server, remove EmailJS | Full-stack | 3 | 1 day | No email key in the browser |
-| 5 | P1 | Store results; compare two scans | Full-stack | 1, retention decision | 6 days | New, fixed and unchanged findings are shown |
-| 6 | P1 | Independent accuracy test on real projects | Security engineer | | 5 days | 200 labelled findings; figures can be repeated |
-| 7 | P1 | Move the frontend to Vite and split App.js | Full-stack | | 5 days | No production audit findings; same tests pass |
-| 8 | P2 | New design: identity, components, website, app | Designer, full-stack | 7 | 15 days | Approved design; WCAG AA contrast; phone, tablet, desktop |
-| 9 | P2 | Screens for API keys, audit log, team, settings | Full-stack | 8 | 6 days | Everything the API offers has a screen |
-| 10 | P2 | Assets and permission to scan | Full-stack, legal | 5 | 6 days | Domains are verified before scheduled scans |
-| 11 | P2 | Google users in organizations | Full-stack | 2 | 4 days | One account system |
-| 12 | P2 | Two-step sign-in, secure session cookie | Security engineer | 3 | 4 days | Tests pass |
-| 13 | P2 | Staging environment and error tracking | DevOps | | 2 days | Changes are tried on staging first |
-| 14 | P2 | Better parsing for Java and JavaScript | Security engineer | 6 | 10 days | Measured gain on task 6 |
-| 15 | P3 | Certificate and scheduled monitoring, alerts | Full-stack | 10, 3 | 8 days | An alert is sent when a result changes |
-| 16 | P3 | GitHub app or action | Full-stack | 9 | 5 days | A pull request shows results |
-| 17 | P3 | Pilot pack: one-page overview, offer, onboarding | Business associate | 8 | 4 days | Used with one real prospect |
-| 18 | P3 | Academy phase 1, in its own repository | Full-stack, coordinator | Course list | 15 days | Register, enrol, learn, with separate student data |
-| 19 | P4 | Single sign-on, self-hosted package | Full-stack | A customer asks | 10 days | Works with one identity provider |
+| # | Priority | Task | Who | Effort | Done when |
+|---|---|---|---|---|---|
+| 0 | P0 | Release 4.0: see READINESS.md and DEPLOYMENT.md | Founder, DevOps | 1 day | The checklist is ticked |
+| 1 | P1 | Real parsing for Java, JavaScript and Go | Security engineer | 15 days | Better first-try results on a new outside test set |
+| 2 | P1 | Label 200 findings from real open projects for RSA and elliptic curves | Security engineer | 5 days | Published figures that others can repeat |
+| 3 | P1 | Row-level security in PostgreSQL | Backend | 4 days | A query without an organization returns nothing |
+| 4 | P2 | Sign-in with a secure cookie in place of browser storage | Full-stack | 4 days | Tests pass on site and API |
+| 5 | P2 | Scans in a background queue | Backend | 5 days | A large repository finishes, and progress is shown |
+| 6 | P2 | GitHub Action or app that comments on pull requests | Full-stack | 5 days | It works on a test repository |
+| 7 | P2 | Single sign-on (OIDC) | Full-stack | 8 days | A customer asked for it; works with one provider |
+| 8 | P2 | Organization billing | Full-stack | 8 days | Tested in Stripe's test mode |
+| 9 | P2 | Load test and error tracking | DevOps | 3 days | Known limits are written down |
+| 10 | P3 | Certificate and SSH key inventory from uploads | Security engineer | 6 days | Expiry and key type are shown |
+| 11 | P3 | Screen-reader test with a real user | Designer | 2 days | Problems are fixed |
 
-QA engineer: write browser tests for sign-up, scan, export and roles alongside tasks 3 to 11.
+Academy work is in its own repository.

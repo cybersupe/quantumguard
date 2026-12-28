@@ -447,3 +447,13 @@ def test_every_new_endpoint_refuses_strangers(client):
                 assert client.request(method, path, json={}).status_code == 401, (method, path)
                 checked += 1
     assert checked >= 30
+
+
+def test_api_document_matches_the_code():
+    import importlib.util
+    from pathlib import Path
+    root = Path(__file__).parent.parent
+    spec = importlib.util.spec_from_file_location("api_docs", root / "ops/api_docs.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.build() == (root / "docs/API.md").read_text("utf-8"), "Run: python ops/api_docs.py"

@@ -1,5 +1,33 @@
 # Changelog
 
+## 4.0.0 (not released)
+
+### Added
+- E-mail confirmation, password reset, two-step sign-in, account settings, data download and account deletion.
+- One account system: Google sign-in now creates a normal account that can join organizations.
+- Saved scan reports, comparison of two scans, and an inventory of all cryptography, good and bad.
+- Assets with proof of control, daily or weekly checks, and alerts in the app and by e-mail.
+- A migration plan with owners, dates and progress taken from the newest scan.
+- Screens for team, API keys and the security log. An administration area for the people who run the service.
+- A demo organization filled by real scans of the sample projects in `examples/`.
+- Contact and demo requests are stored, and sent to sales when e-mail is set up.
+- Browser tests of 27 pages at three sizes, with accessibility checks.
+- `ops/backup.sh`, which makes a backup and proves that it can be restored.
+
+### Changed
+- New website and dashboard, built with Vite. Public pages are ready-made HTML, so search engines and slow phones get them at once.
+- Detection follows calls over several lines and reads algorithm names from settings files. See docs/ACCURACY.md for results on other people's test data.
+- Reports are e-mailed by the server through Zoho.
+
+### Removed
+- EmailJS, whose key was in the browser, and the public form that asked job applicants for personal details.
+- Team profiles that were not confirmed.
+- Firestore as a place for scan history. Signed-in people can import their old history once.
+
+### Before you update
+- No step is needed for the database. An upgrade from 3.0.0 and a return to 3.0.0 were both tested on 28 December 2026.
+- `REACT_APP_API_URL` is no longer read. The new name is `VITE_API_URL`, and it is only needed if the API moves.
+
 ## 3.1.0 (not released)
 
 ### Fixed

@@ -1,22 +1,24 @@
-# Demo script (about 5 minutes)
+# Demo script (about 7 minutes)
 
-For an engineering lead or security buyer. Everything here works today. Practise once before the call: the free server can take a minute to wake up, so open the site ten minutes early.
+For an engineering lead or security buyer, once 4.0 is online. Open the site ten minutes early, because the free server can take a minute to wake up.
 
-1. **Start with their TLS.** Open TLS analyzer and enter a domain they own, with their agreement. Say what the result shows: whether the server accepts post-quantum key exchange.
-2. **Show the sample.** Open the scanner and choose *Try the demo*. Say that it is our own outdated sample app, scanned by the real scanner.
-3. **Open one finding.** Show the file, line, confidence and replacement.
-4. **Export.** Show the PDF and the CycloneDX CBOM.
-5. **Offer a pilot.** Scan one of their repositories with permission, then review the findings together.
+1. **Start with their domain.** Check one they own, with their agreement. Show whether the server accepts post-quantum key exchange.
+2. **Open the demo.** Say that the company is a sample, and that the results are real scans of our outdated sample code.
+3. **Overview, then one scan.** Open a finding: file, line, confidence, replacement.
+4. **Compare.** Show what was fixed between two scans.
+5. **Migration plan.** Show owner, date and uses left.
+6. **Export.** PDF for a manager, CBOM for tools.
+7. **Offer a pilot.** Agree on one repository and one domain, who gives permission, and what a good result is.
 
 ## Say
 
-- It finds algorithm use by file and line in 8 languages, and tests TLS for post-quantum key exchange.
-- Code is deleted when the scan ends.
-- It is a free beta, and it is open source.
+- It finds algorithm use by file and line in eight languages, and tests TLS for post-quantum key exchange.
+- Code is deleted when the scan ends. We keep file names, line numbers and algorithms.
+- It misses things. The first-try results on other people's test data are public in docs/ACCURACY.md.
 
 ## Do not say
 
-- That it finds everything, or give an accuracy percentage. We have no independent test yet.
-- That a high score means quantum-safe, or that a report proves NIST compliance.
-- That we have certifications, an uptime promise, or customers we do not have.
-- That there is a ready-made GitHub Marketplace action, Jira or Slack integration, or continuous monitoring.
+- That a high score means quantum-safe, or that a report proves compliance.
+- That we have certifications, an uptime promise, partners or customers that we do not have.
+- That there is single sign-on, or a ready-made GitHub, Jira or Slack integration.
+- That a contractor rule already binds their company. Check the current state first.
