@@ -19,7 +19,7 @@
 
 import re
 import os
-from typing import List, Dict
+from typing import List, Dict, Optional
 
 from scanner.lines import pieces
 from scanner.patterns import mask_prose
@@ -274,7 +274,8 @@ def _make_finding(filepath: str, line_no: int, code: str, rule: Dict, is_test: b
     }
 
 
-def scan_js_file(filepath: str, display_path: str = "") -> List[Dict]:
+def scan_js_file(filepath: str, display_path: str = "", followed: Optional[Dict[int, List[str]]] = None) -> List[Dict]:
+    """`followed`: calls written out again with the names they really use (see script_flow.py)."""
     findings  = []
     disk_path = filepath
     filepath  = display_path or filepath
@@ -285,7 +286,9 @@ def scan_js_file(filepath: str, display_path: str = "") -> List[Dict]:
 
     seen = set()  # (line_no, vulnerability) — deduplicate
 
-    for line_no, line, full in ((n, part, text) for n, text in enumerate(lines, start=1) for part in pieces(text)):
+    todo = [(n, part, text, None) for n, text in enumerate(lines, start=1) for part in pieces(text)]
+    todo += [(n, call, lines[n - 1], call) for n, calls in (followed or {}).items() if n <= len(lines) for call in calls]
+    for line_no, line, full, worked_out in todo:
         stripped = full.strip()
 
         # FIX-4: Skip comment lines (single-line and block comment lines)
@@ -317,7 +320,10 @@ def scan_js_file(filepath: str, display_path: str = "") -> List[Dict]:
                 key = (line_no, rule["vulnerability"])
                 if key not in seen:
                     seen.add(key)
-                    findings.append(_make_finding(filepath, line_no, line, rule, test_file))
+                    found = _make_finding(filepath, line_no, full.strip()[:500] if worked_out else line, rule, test_file)
+                    if worked_out:
+                        found.update(resolved=worked_out, detection_method="DATAFLOW")
+                    findings.append(found)
 
             except re.error:
                 continue

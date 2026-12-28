@@ -1537,7 +1537,7 @@ def _save_code(request: Request, identity: Optional[dict], target: str, kind: st
 
 
 def _coverage(stats: dict) -> dict:
-    return {k: stats[k] for k in ("complete", "files_scanned", "files_ignored", "skipped", "skipped_count", "folders_skipped", "timed_out", "file_limit_reached")}
+    return {k: stats[k] for k in ("unresolved", "unresolved_count", "indirect_complete", "complete", "files_scanned", "files_ignored", "skipped", "skipped_count", "folders_skipped", "timed_out", "file_limit_reached")}
 
 
 def _finish(result: dict, stats: dict) -> dict:
@@ -1550,6 +1550,10 @@ def _finish(result: dict, stats: dict) -> dict:
         notes.append(f"Only the first {stats['files_scanned']} files were scanned, so the score may be too high.")
     if stats.get("skipped_count"):
         notes.append(f"{stats['skipped_count']} source file(s) were not read, or only partly, so the score may be too high. The report lists them.")
+    if stats.get("unresolved_count"):
+        notes.append(f"{stats['unresolved_count']} call(s) choose their algorithm in a way we could not follow, for example from a setting. The report lists them: please check these yourself.")
+    if stats.get("indirect_complete") is False:
+        notes.append("The project was too large to follow every algorithm name through the code, so indirect uses may be missing.")
     if stats.get("files_ignored"):
         notes.append(f"{stats['files_ignored']} file(s) were excluded by .quantumguardignore.")
     if notes:

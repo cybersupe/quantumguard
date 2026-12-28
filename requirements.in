@@ -15,3 +15,6 @@ passlib
 cryptography
 stripe==11.4.1
 firebase-admin
+tree-sitter
+tree-sitter-java
+tree-sitter-typescript

@@ -25,6 +25,9 @@ ALGORITHMS = {
     "RC4":           ("RC4", "stream-cipher", ["encrypt", "decrypt"], 0, "broken", "AES-256-GCM"),
     "DES":           ("DES/3DES", "block-cipher", ["encrypt", "decrypt"], 0, "disallowed", "AES-256-GCM"),
     "BLOWFISH":      ("Blowfish", "block-cipher", ["encrypt", "decrypt"], 0, "not approved", "AES-256-GCM"),
+    "RC2":           ("RC2", "block-cipher", ["encrypt", "decrypt"], 0, "not approved", "AES-256-GCM"),
+    "IDEA":          ("IDEA", "block-cipher", ["encrypt", "decrypt"], 0, "not approved", "AES-256-GCM"),
+    "MD2":           ("MD2", "hash", ["digest"], 0, "broken", "SHA-256 or SHA3-256"),
     "ECB_MODE":      ("Block cipher in ECB mode", "block-cipher", ["encrypt", "decrypt"], 0, "unsafe mode", "AES-256-GCM"),
 }
 _PQC = {"ML-KEM": ("kem", ["keygen", "encapsulate", "decapsulate"]),

@@ -191,7 +191,7 @@ def test_long_lines_do_not_slow_the_scan(tmp_path):
 def test_unreadable_file_is_reported_and_does_not_stop_the_scan(tmp_path, monkeypatch):
     import scanner.scan as engine
     real = engine.scan_file
-    monkeypatch.setattr(engine, "scan_file", lambda p, rel, s: (_ for _ in ()).throw(ValueError("x")) if rel == "bad.py" else real(p, rel, s))
+    monkeypatch.setattr(engine, "scan_file", lambda p, rel, *rest: (_ for _ in ()).throw(ValueError("x")) if rel == "bad.py" else real(p, rel, *rest))
     stats = {}
     found = scan_directory(tree(tmp_path, {"bad.py": RSA, "good.py": RSA}), stats)
     assert {f["file"] for f in found} == {"good.py"} and stats["skipped"][0]["file"] == "bad.py" and not stats["complete"]

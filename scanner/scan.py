@@ -25,6 +25,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Dict, List, Any, Optional, Set, Tuple
 
+from scanner import java_flow, script_flow
 from scanner.lines import MAX_LINE, pieces
 from scanner.patterns import VULNERABLE_PATTERNS, mask_prose
 from scanner.ast_scanner import scan_python_ast
@@ -94,6 +95,9 @@ PRIORITY_RULES = {
     "ECB_MODE":         {"priority": "P1", "exploitability": "MODERATE",  "business_impact": "MEDIUM"},
     "WEAK_KEY_SIZE":    {"priority": "P1", "exploitability": "MODERATE",  "business_impact": "HIGH"},
     "BLOWFISH":         {"priority": "P1", "exploitability": "MODERATE",  "business_impact": "MEDIUM"},
+    "RC2":              {"priority": "P1", "exploitability": "MODERATE",  "business_impact": "MEDIUM"},
+    "IDEA":             {"priority": "P2", "exploitability": "HARD",      "business_impact": "MEDIUM"},
+    "MD2":              {"priority": "P0", "exploitability": "EASY",     "business_impact": "HIGH"},
     "MD5":              {"priority": "P2", "exploitability": "HARD",      "business_impact": "MEDIUM"},
     "SHA1":             {"priority": "P2", "exploitability": "HARD",      "business_impact": "MEDIUM"},
     "SHA256_SIGNED":    {"priority": "P2", "exploitability": "HARD",      "business_impact": "LOW"},
@@ -415,6 +419,9 @@ ROOT_CAUSE_MAP = {
     "WEAK_RANDOM":      "non-cryptographic RNG — predictable output",
     "JWT_NONE_ALG":     "JWT signature verification disabled — token forgery possible",
     "BLOWFISH":         "64-bit block cipher — birthday attack vulnerability",
+    "RC2":              "old 64-bit block cipher with known attacks",
+    "IDEA":             "old 64-bit block cipher",
+    "MD2":              "completely broken hash function",
     "MD4":              "completely broken hash function",
     "SHA256_SIGNED":    "SHA-256 with asymmetric signing — inherits quantum vulnerability",
 }
@@ -548,6 +555,9 @@ def _get_risk_explanation(vuln_name: str) -> str:
         "WEAK_RANDOM":      "Non-cryptographic random number generators are predictable.",
         "JWT_NONE_ALG":     "JWT with 'none' algorithm or disabled verification allows token forgery.",
         "BLOWFISH":         "Blowfish has a 64-bit block size making it vulnerable to birthday attacks.",
+        "RC2":              "RC2 is an old cipher with a 64-bit block and known related-key attacks.",
+        "IDEA":             "IDEA has a 64-bit block size and is no longer recommended for new use.",
+        "MD2":              "MD2 is completely broken and should never be used.",
         "MD4":              "MD4 is completely broken and should never be used.",
     }
     for key in RISK_MAP:
@@ -595,6 +605,7 @@ def _docstring_lines(code: str) -> Set[int]:
             for n in range(node.lineno, node.end_lineno + 1)}
 
 
+_TEXT = re.compile(r'"(?:\\.|[^"\\])*"')
 _LOOKUP = re.compile(r"""\bgetProperty\s*\(\s*"([\w.-]+)"\s*(?:,\s*"[^"]*")?\s*\)""")
 
 
@@ -639,7 +650,7 @@ def _has_long_line(path: str) -> bool:
         return any(len(line.rstrip("\n")) > MAX_LINE for line in handle)
 
 
-def scan_file(filepath: str, display_path: Optional[str] = None, settings: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+def scan_file(filepath: str, display_path: Optional[str] = None, settings: Optional[Dict[str, str]] = None, flow: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """
     Scan a single file for vulnerable crypto patterns.
     Applies all 7 phases per finding.
@@ -706,14 +717,22 @@ def scan_file(filepath: str, display_path: Optional[str] = None, settings: Optio
 
     # ── Regex scan ───────────────────────────────────────────
     doc_lines = _docstring_lines(code) if ext == ".py" else set()
-    for line_no, line, full in ((n, part, text) for n, text in enumerate(lines, start=1) for part in pieces(text)):
-        is_comment = line_no in doc_lines or _is_comment_line(full, ext)
-        source     = line
+    flow     = flow or {}
+    followed = flow.get("values", {}).get(filepath, {})         # calls whose algorithm name was worked out
+    elsewhere = flow.get("chosen", {}).get(filepath, set()) | flow.get("unused", {}).get(filepath, set())
+    todo = [(n, part, text) for n, text in enumerate(lines, start=1) for part in pieces(text)]
+    todo += [(n, call, None) for n, calls in followed.items() for call in calls if n <= len(lines)]
+    for line_no, line, full in todo:
+        worked_out = line if full is None else None
+        full       = line if full is None else full
+        is_comment = not worked_out and (line_no in doc_lines or _is_comment_line(full, ext))
+        source     = lines[line_no - 1][:MAX_LINE_LENGTH] if worked_out else line
+        quiet      = _TEXT.sub('""', line) if line_no in elsewhere and not worked_out else None
         if settings and ext == ".java":
             # The setting's value is what runs, not the default written in the code
             line = _LOOKUP.sub(lambda m: _named_algorithm(settings[m.group(1)]) if m.group(1) in settings else m.group(0), line)
         code_only  = mask_prose(line)
-        whole      = line if is_comment or len(full) > MAX_LINE_LENGTH else _joined([line, *lines[line_no:line_no + 3]], 0)
+        whole      = line if worked_out or is_comment or len(full) > MAX_LINE_LENGTH else _joined([line, *lines[line_no:line_no + 3]], 0)
         whole_only = mask_prose(whole)
 
         # Get surrounding context for classification
@@ -742,9 +761,14 @@ def scan_file(filepath: str, display_path: Optional[str] = None, settings: Optio
                 try:
                     if not pattern.search(code_only if name_only else line):
                         # Otherwise only a call that starts here and is finished on a later line
-                        match = whole is not line and pattern.search(whole_only if name_only else whole)
+                        match = whole is not line and quiet is None and pattern.search(whole_only if name_only else whole)
                         if not match or match.start() >= len(line.rstrip()):
                             continue
+
+                    # A name written here but used in a call elsewhere is reported at that call, and one that is
+                    # never used is not in use. Secrets are always reported.
+                    if quiet is not None and vuln_name != "HARDCODED_SECRET" and not pattern.search(mask_prose(quiet) if name_only else quiet):
+                        continue
 
                     # Skip if already found by AST
                     if ext == ".py":
@@ -791,6 +815,7 @@ def scan_file(filepath: str, display_path: Optional[str] = None, settings: Optio
                         "priority":           exec_risk["priority"],
                         "business_impact":    exec_risk["business_impact"],
                         "exploitability":     exec_risk["exploitability"],
+                        **({"resolved": worked_out, "detection_method": "DATAFLOW"} if worked_out else {}),
                     })
                     break
                 except re.error:
@@ -822,12 +847,63 @@ def _mark_hybrid(finding: Dict[str, Any]) -> Dict[str, Any]:
     return finding
 
 
+_INDIRECT = re.compile(r"\b(?:" + "|".join(sorted(java_flow.SINKS)) + r""")\s*\.\s*getInstance\s*\(\s*(?:[^"\s)]|"[^"\n]*"\s*[^",\s)])""")
+MAX_FLOW_FILES, MAX_FLOW_BYTES = 3000, 12 * 1024 * 1024
+
+
+def _sources(directory: str, ignore: List[str], endings: tuple) -> Tuple[Dict[str, str], bool]:
+    """The project's own files of one kind, and whether there were more than we follow."""
+    sources, size = {}, 0
+    for root, dirs, files in os.walk(directory):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for file in sorted(f for f in files if f.lower().endswith(endings)):
+            path = os.path.join(root, file)
+            rel = os.path.relpath(path, directory).replace(os.sep, "/")
+            if os.path.islink(path) or os.path.getsize(path) > MAX_FILE_BYTES or is_library_file(rel) or any(fnmatch.fnmatch(rel, p) for p in ignore):
+                continue
+            if len(sources) >= MAX_FLOW_FILES or size > MAX_FLOW_BYTES:
+                return sources, True
+            with open(path, encoding="utf-8", errors="ignore") as handle:
+                text = handle.read()
+            if any(len(line) > MAX_LINE for line in text.split("\n")):       # bundled code: nothing to follow by name
+                continue
+            sources[rel], size = text, size + len(text)
+    return sources, False
+
+
+def _follow(directory: str, ignore: List[str], settings: Dict[str, str]) -> Dict[str, Any]:
+    """Work out algorithm names that the code passes around before using them. See java_flow and script_flow."""
+    merged: Dict[str, Any] = {"values": {}, "chosen": {}, "unused": {}, "unresolved": [], "complete": True}
+    for endings in ((".java",), (".py",), tuple(JS_EXTENSIONS)):
+        try:
+            sources, too_many = _sources(directory, ignore, endings)
+            if endings == (".java",):
+                if not any(_INDIRECT.search(text) for text in sources.values()):
+                    merged["complete"] = merged["complete"] and not too_many
+                    continue
+                flow = java_flow.analyse(sources, settings)
+                if too_many:
+                    flow["unused"] = {}
+            else:
+                flow = script_flow.analyse(sources)
+        except Exception:               # never lose the ordinary findings; the report says this part was not complete
+            merged["complete"] = False
+            continue
+        for part in ("values", "chosen", "unused"):
+            merged[part].update(flow.get(part, {}))
+        merged["unresolved"] += flow["unresolved"]
+        merged["complete"] = merged["complete"] and flow["complete"] and not too_many
+    return merged
+
+
 def scan_directory(directory: str, stats: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Scan a tree. Paths in the findings are relative to `directory`.
 
     `stats`, if given, receives what was and was not read. Nothing is left out silently:
     files_scanned, files_ignored, skipped (file and reason), skipped_count, folders_skipped,
     timed_out, file_limit_reached, and complete, which is False if any source file was missed.
+    unresolved lists calls whose algorithm is chosen in a way we could not follow (with unresolved_count);
+    indirect_complete is False if a limit was reached before all such calls were examined.
     """
     all_findings: List[Dict[str, Any]] = []
     js_findings: List[Dict[str, Any]] = []
@@ -845,6 +921,10 @@ def scan_directory(directory: str, stats: Optional[Dict[str, Any]] = None) -> Li
     deadline = time.monotonic() + MAX_SCAN_SECONDS
 
     settings = load_settings(directory)
+    flow = _follow(directory, ignore, settings)
+    stats["unresolved"] = flow["unresolved"][:MAX_LISTED]
+    stats["unresolved_count"] = len(flow["unresolved"])
+    stats["indirect_complete"] = flow["complete"]
     for root, dirs, files in os.walk(directory):
         left_out = [os.path.relpath(os.path.join(root, d), directory).replace(os.sep, "/") for d in sorted(dirs) if d in SKIP_DIRS]
         stats["folders_skipped"] += left_out[:max(0, MAX_LISTED - len(stats["folders_skipped"]))]
@@ -871,9 +951,9 @@ def scan_directory(directory: str, stats: Optional[Dict[str, Any]] = None) -> Li
                 continue
             try:
                 if ext in JS_EXTENSIONS:
-                    found, target = scan_js_file(path, rel), js_findings
+                    found, target = scan_js_file(path, rel, flow["values"].get(rel)), js_findings
                 else:
-                    found, target = scan_file(path, rel, settings), all_findings
+                    found, target = scan_file(path, rel, settings, flow), all_findings
                 if not is_library_file(rel) and _has_long_line(path):
                     skip(rel, f"lines longer than {MAX_LINE:,} characters were not read")
             except Exception as exc:          # one unreadable file must not hide itself or stop the scan
@@ -1025,6 +1105,9 @@ def generate_score_explanation(findings: List[Dict[str, Any]], score: int) -> Li
         "WEAK_RANDOM":      "Insecure random number generator in crypto context",
         "JWT_NONE_ALG":     "JWT signature verification disabled — token forgery risk",
         "BLOWFISH":         "Blowfish cipher detected — 64-bit block size, use AES-256-GCM",
+        "RC2":              "RC2 cipher detected",
+        "IDEA":             "IDEA cipher detected",
+        "MD2":              "MD2 hashing detected — completely broken",
         "MD4":              "MD4 hashing detected — completely broken",
         "SHA256_SIGNED":    "SHA-256 with asymmetric signing — inherits quantum vulnerability",
     }

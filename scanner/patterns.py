@@ -461,6 +461,32 @@ VULNERABLE_PATTERNS = {
         ],
     },
 
+    # ── Older ciphers and hashes, by the names libraries use ─
+    "RC2": {
+        "severity": "HIGH",
+        "replacement": "AES-256-GCM",
+        "patterns": [
+            r"(?:Cipher|KeyGenerator|SecretKeyFactory)\.getInstance\s*\(\s*['\"](?:RC2|ARC2)\b",
+            r"\bARC2\.new\s*\(", r"\bEVP_rc2_\w+\s*\(", r"['\"]rc2-(?:cbc|ecb|cfb|ofb|40|64)\b",
+        ],
+    },
+    "IDEA": {
+        "severity": "MEDIUM",
+        "replacement": "AES-256-GCM",
+        "patterns": [
+            r"(?:Cipher|KeyGenerator|SecretKeyFactory)\.getInstance\s*\(\s*['\"]IDEA\b",
+            r"\balgorithms\.IDEA\s*\(", r"\bEVP_idea_\w+\s*\(", r"['\"]idea-(?:cbc|ecb|cfb|ofb)\b",
+        ],
+    },
+    "MD2": {
+        "severity": "CRITICAL",
+        "replacement": "SHA-256 or SHA3-256",
+        "patterns": [
+            r"(?:MessageDigest|Signature|Mac)\.getInstance\s*\(\s*['\"](?:Hmac)?MD2(?:with\w+)?['\"]",
+            r"\bMD2\.new\s*\(", r"\bEVP_md2\s*\(", r"\bDigestUtils\.md2(?:Hex)?\s*\(",
+        ],
+    },
+
     # ── MD4 ──────────────────────────────────────────────────
     "MD4": {
         "severity": "CRITICAL",

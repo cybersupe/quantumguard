@@ -78,6 +78,9 @@ export const INFO = {
   RC4: ["RC4", "now", "A broken cipher that leaks information about the data."],
   DES: ["DES or Triple DES", "now", "Too weak. NIST stopped allowing Triple DES for encryption after 2023."],
   BLOWFISH: ["Blowfish", "now", "Its small block size makes it unsafe for large amounts of data."],
+  RC2: ["RC2", "now", "An old cipher with a small block size and known attacks."],
+  IDEA: ["IDEA", "now", "An old cipher whose small block size makes it unsafe for large amounts of data."],
+  MD2: ["MD2", "now", "Broken for decades."],
   ECB_MODE: ["ECB mode", "now", "Equal blocks of data look equal after encryption, so patterns show through."],
   WEAK_TLS: ["Weak TLS setting", "now", "An old protocol version is allowed, or certificates are not checked."],
   HARDCODED_SECRET: ["Secret in the code", "now", "Anyone who can read the code can use it. Replace the secret, then store it elsewhere."],
@@ -101,7 +104,7 @@ export const PQC = { supported: "Yes", not_supported: "No", unknown: "Could not 
 
 const CONTROLS = [
   ["SC-12", "Cryptographic key establishment and management", (f) => isQuantum(f)],
-  ["SC-13", "Cryptographic protection", (f) => isQuantum(f) || ["MD4", "MD5", "SHA1", "RC4", "DES", "BLOWFISH", "ECB_MODE"].includes(f)],
+  ["SC-13", "Cryptographic protection", (f) => isQuantum(f) || ["MD2", "MD4", "MD5", "SHA1", "RC2", "RC4", "DES", "IDEA", "BLOWFISH", "ECB_MODE"].includes(f)],
   ["SC-8", "Transmission confidentiality and integrity", (f) => f === "WEAK_TLS"],
   ["IA-5", "Authenticator management", (f) => ["HARDCODED_SECRET", "JWT_NONE_ALG", "WEAK_RANDOM"].includes(f)],
 ];

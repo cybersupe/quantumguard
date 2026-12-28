@@ -6,10 +6,10 @@ import re
 from collections import Counter
 from typing import Any, Optional
 
-RULES_VERSION = 2          # raise when detection rules change, so comparisons can say so
+RULES_VERSION = 3          # raise when detection rules change, so comparisons can say so
 MAX_SAVED = 20_000         # the most serious are kept; a report says when some were left out
 KEEP = ("file", "line", "vulnerability", "severity", "confidence", "priority", "usage_context", "replacement",
-        "hybrid", "is_test_file", "is_library_file")
+        "hybrid", "is_test_file", "is_library_file", "resolved")
 QUANTUM = {"RSA", "ECC", "ECC_MODERN", "DH", "DSA", "SHA256_SIGNED", "WEAK_KEY_SIZE"}
 
 
