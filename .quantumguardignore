@@ -1,6 +1,6 @@
-# QuantumGuard's own rule definitions and demo content name the algorithms they describe
+# Rule definitions, tests, samples and explanations name the algorithms they describe
 scanner/*
-dashboard/src/App.js
 tests/*
 examples/*
-dashboard/src/demoResult.json
+dashboard/src/site/*
+dashboard/src/lib.js

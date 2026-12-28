@@ -54,11 +54,11 @@ VULNERABLE_LIBRARIES = {
         "display_name":    "PyCrypto",
         "vulnerability":   "RSA, DES, MD5, RC4, ARC4",
         "severity":        "CRITICAL",
-        "reason":          "Unmaintained since 2014. Contains RSA, DES, RC4, and MD5 — all quantum-vulnerable. Known CVEs for buffer overflows.",
+        "reason":          "Unmaintained since 2014. Contains DES, RC4 and MD5, which are weak today, and RSA. Known buffer overflow vulnerabilities.",
         "affected_versions": "all",
         "safe_version":    None,
         "cves":            ["CVE-2013-7459", "CVE-2018-6594"],
-        "replacement":     "cryptography >= 41.0 (uses OpenSSL, supports hybrid PQC)",
+        "replacement":     "The maintained cryptography package. Check that your version offers the ML-KEM or ML-DSA support you need",
         "nist_standard":   "FIPS 203, FIPS 204",
         "migration_effort": "HIGH",
         "ecosystems":      ["pip"],
@@ -96,7 +96,7 @@ VULNERABLE_LIBRARIES = {
         "display_name":    "pyOpenSSL",
         "vulnerability":   "RSA, ECC — depends on system OpenSSL version",
         "severity":        "HIGH",
-        "reason":          "Wraps OpenSSL. Without hybrid PQC enabled in OpenSSL 3.2+, all key exchange is quantum-vulnerable.",
+        "reason":          "Wraps OpenSSL. Without OpenSSL 3.5 or later, all key exchange is quantum-vulnerable.",
         "affected_versions": "< 23.0",
         "safe_version":    "23.0.0",
         "cves":            [],
@@ -138,7 +138,7 @@ VULNERABLE_LIBRARIES = {
         "display_name":    "Paramiko",
         "vulnerability":   "RSA, ECDSA, DH — SSH key exchange",
         "severity":        "HIGH",
-        "reason":          "SSH library using RSA and ECDSA host keys and DH key exchange — all quantum-vulnerable. No PQC SSH support yet.",
+        "reason":          "SSH library using RSA and ECDSA host keys and Diffie-Hellman key exchange, which are quantum-vulnerable.",
         "affected_versions": "< 3.0",
         "safe_version":    "3.0.0",
         "cves":            ["CVE-2022-24302"],
@@ -194,7 +194,7 @@ VULNERABLE_LIBRARIES = {
         "display_name":    "passlib",
         "vulnerability":   "MD5, SHA1 — weak hash schemes if misconfigured",
         "severity":        "MEDIUM",
-        "reason":          "Supports md5_crypt and sha1_crypt schemes which are quantum-vulnerable. Safe if using bcrypt or argon2.",
+        "reason":          "Supports the weak md5_crypt and sha1_crypt schemes. Fine when you use bcrypt or argon2.",
         "affected_versions": "all",
         "safe_version":    None,
         "cves":            [],
@@ -212,7 +212,7 @@ VULNERABLE_LIBRARIES = {
         "affected_versions": "all",
         "safe_version":    None,
         "cves":            [],
-        "replacement":     "Use system TLS (ssl module) with OpenSSL 3.2+ for hybrid PQC",
+        "replacement":     "Use the ssl module with OpenSSL 3.5 or later for ML-KEM key exchange",
         "nist_standard":   "FIPS 203",
         "migration_effort": "HIGH",
         "ecosystems":      ["pip"],
@@ -280,7 +280,7 @@ VULNERABLE_LIBRARIES = {
         "display_name":    "CryptoJS",
         "vulnerability":   "MD5, SHA1, DES, RC4",
         "severity":        "HIGH",
-        "reason":          "JavaScript crypto library with MD5, SHA-1, DES, and RC4 — all quantum-vulnerable or classically broken.",
+        "reason":          "Discontinued JavaScript library that includes MD5, SHA-1, DES and RC4, which are broken or weak today.",
         "affected_versions": "< 4.2.0",
         "safe_version":    "4.2.0",
         "cves":            ["CVE-2023-46133"],
@@ -394,7 +394,7 @@ VULNERABLE_LIBRARIES = {
         "display_name":    "Apache Commons Codec",
         "vulnerability":   "MD5, SHA1 — utility functions",
         "severity":        "MEDIUM",
-        "reason":          "DigestUtils.md5Hex() and DigestUtils.sha1Hex() are quantum-vulnerable hash utilities.",
+        "reason":          "DigestUtils.md5Hex() and sha1Hex() use broken hashes. The rest of the library is fine.",
         "affected_versions": "< 1.16",
         "safe_version":    "1.16.0",
         "cves":            [],
@@ -470,11 +470,11 @@ VULNERABLE_LIBRARIES = {
         "display_name":    "openssl (Ruby gem)",
         "vulnerability":   "RSA, ECC, DH — depends on system OpenSSL version",
         "severity":        "HIGH",
-        "reason":          "Ruby OpenSSL bindings. Without hybrid PQC in system OpenSSL 3.2+, all key exchange is quantum-vulnerable.",
+        "reason":          "Ruby OpenSSL bindings. Without OpenSSL 3.5 or later, all key exchange is quantum-vulnerable.",
         "affected_versions": "< 3.1.0",
         "safe_version":    "3.1.0",
         "cves":            [],
-        "replacement":     "openssl >= 3.1.0 + system OpenSSL 3.2+ for hybrid PQC support",
+        "replacement":     "The openssl gem with OpenSSL 3.5 or later, which adds ML-KEM",
         "nist_standard":   "FIPS 203",
         "migration_effort": "MEDIUM",
         "ecosystems":      ["gem"],
@@ -793,7 +793,7 @@ def generate_dependency_score_explanation(result: dict) -> list:
     findings = result["findings"]
 
     if result["vulnerable_count"] == 0:
-        lines.append("✅ No quantum-vulnerable dependencies detected.")
+        lines.append("No library on our list was found.")
         return lines
 
     if sev.get("CRITICAL", 0) > 0:
@@ -877,7 +877,7 @@ if __name__ == "__main__":
             print(f"  Fix     : {f['replacement'][:90]}")
             print(f"  Effort  : {f['migration_effort']}")
     else:
-        print("\n✅ No quantum-vulnerable dependencies detected.")
+        print("\nNo library on our list was found.")
 
     print(f"\n{'─'*70}")
     for line in generate_dependency_score_explanation(result):

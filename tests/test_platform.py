@@ -257,6 +257,16 @@ def test_report_is_mailed_only_to_yourself(client, person, repo, outbox):
     assert [m[0] for m in outbox] == [user.email]
 
 
+def test_saved_scan_cbom_and_old_history_import(person, repo):
+    user = person()
+    cbom = user.call("GET", f"/scans/{scan(user)}/cbom").json()
+    assert {c["name"] for c in cbom["components"]} == {"RSA", "MD5", "AES-GCM"}
+    old = {"scans": [{"target": "old/repo", "score": 40, "findings": 3, "created_at": "2026-05-01T00:00:00Z"}]}
+    assert user.call("POST", "/auth/import-history", json=old).json()["imported"] == 1
+    assert user.call("POST", "/auth/import-history", json=old).json()["imported"] == 0
+    assert user.call("GET", "/scans?kind=imported").json()["total"] == 1
+
+
 # ── Assets and monitoring ────────────────────────────────────
 
 def add(who, kind="repository", target="acme/shop"):

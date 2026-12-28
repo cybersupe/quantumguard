@@ -98,6 +98,15 @@ class PasswordBody(BaseModel):
 class DeleteBody(PasswordBody):
     confirm: str = Field(max_length=254)
 
+class OldScan(BaseModel):
+    target: str = Field(max_length=300)
+    score: int = Field(ge=0, le=100)
+    findings: int = Field(ge=0, le=1_000_000)
+    created_at: datetime.datetime
+
+class HistoryBody(BaseModel):
+    scans: list[OldScan] = Field(max_length=200)
+
 class ProfileBody(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     email_alerts: Optional[bool] = None
@@ -303,6 +312,23 @@ def update_profile(request: Request, body: ProfileBody, user: dict = Depends(get
         cur.execute("UPDATE users SET name = COALESCE(%s, name), email_alerts = COALESCE(%s, email_alerts) WHERE id = %s",
                     (body.name.strip() if body.name else None, body.email_alerts, user["id"]))
     return {"message": "Saved."}
+
+
+@app.post("/auth/import-history", tags=["Auth"])
+@limiter.limit("5/hour")
+def import_history(request: Request, body: HistoryBody, user: dict = Depends(get_current_user)):
+    """Bring over scores that Google sign-ins used to keep in Firestore. Works once, and only into your own list."""
+    need_db(), not_demo(user)
+    with db_cursor() as cur:
+        cur.execute("SELECT id FROM users WHERE id = %s FOR UPDATE", (user["id"],))
+        cur.execute("SELECT 1 FROM scan_history WHERE user_id = %s AND scan_type = 'imported' LIMIT 1", (user["id"],))
+        if cur.fetchone():
+            return {"imported": 0}
+        for scan in body.scans:
+            cur.execute("""INSERT INTO scan_history (id, user_id, user_email, target, score, findings, scan_type, target_key, created_at)
+                           VALUES (%s, %s, %s, %s, %s, %s, 'imported', %s, LEAST(%s, NOW()))""",
+                        (str(uuid.uuid4()), user["id"], user["email"], scan.target, scan.score, scan.findings, f"imported:{scan.target.lower()}", scan.created_at))
+    return {"imported": len(body.scans)}
 
 
 @app.get("/auth/export", tags=["Auth"])

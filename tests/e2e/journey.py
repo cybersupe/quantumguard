@@ -1,0 +1,188 @@
+"""The main journeys in a real browser. Needs the API on :8099 and tests/e2e/serve.py on :3999.
+
+    python tests/e2e/journey.py [folder for screenshots]
+Set AXE to the path of axe.min.js to add accessibility checks.
+"""
+import atexit
+import json
+import os
+import re
+import sys
+import uuid
+
+from playwright.sync_api import expect, sync_playwright
+
+SITE, SHOTS = "http://127.0.0.1:3999", sys.argv[1] if len(sys.argv) > 1 else "/tmp/shots"
+PUBLIC = ["/", "/platform", "/solutions", "/pricing", "/resources", "/docs", "/academy", "/about", "/careers", "/contact", "/security", "/privacy", "/terms", "/acceptable-use", "/sign-in", "/register", "/forgot-password", "/demo", "/app/scan"]
+INSIDE = ["/app", "/app/scans", "/app/inventory", "/app/plan", "/app/assets", "/app/alerts", "/app/team", "/app/settings"]
+problems, passed = [], []
+os.makedirs(SHOTS, exist_ok=True)
+
+
+def check(name, ok, detail=""):
+    (passed if ok else problems).append(f"{name} {detail}".strip())
+
+
+def look(page, path, label):
+    """No script errors, no sideways scrolling, one heading, no serious accessibility problems."""
+    page.goto(SITE + path)
+    page.wait_for_load_state("networkidle")
+    check(f"{label} {path} width", page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"))
+    check(f"{label} {path} h1", page.locator("h1").count() == 1, str(page.locator("h1").count()))
+    page.screenshot(path=f"{SHOTS}/{label}{path.replace('/', '_')}.png", full_page=True)
+    if os.getenv("AXE"):
+        page.evaluate(open(os.environ["AXE"]).read())
+        for v in page.evaluate("axe.run(document, {runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']}).then(r => r.violations.map(v => [v.id, v.impact, v.nodes.length, v.nodes[0].target.join(' ')]))"):
+            check(f"{label} {path} accessibility", False, str(v))
+
+
+def report():
+    print(f"{len(passed)} checks passed, {len(problems)} problems")
+    for problem in dict.fromkeys(problems):
+        print(" -", problem)
+
+
+atexit.register(report)
+with sync_playwright() as p:
+    browser = p.chromium.launch(executable_path=os.getenv("CHROME", "/usr/bin/google-chrome"), args=["--no-sandbox"])
+
+    def tab(width=1280, height=860):
+        page = browser.new_context(viewport={"width": width, "height": height}, accept_downloads=True).new_page()
+        page.set_default_timeout(15000)
+        page.on("pageerror", lambda e: problems.append(f"script error at {page.url}: {e}"))
+        page.on("console", lambda m: problems.append(f"console at {page.url}: {m.text[:300]}") if m.type == "error" and "Failed to load resource" not in m.text else None)
+        return page
+
+    for label, size in (("wide", (1280, 860)), ("tablet", (820, 1100)), ("phone", (390, 844))):
+        page = tab(*size)
+        for path in PUBLIC:
+            look(page, path, label)
+        page.goto(SITE + "/demo")
+        page.get_by_role("button", name="Open the demo").click()
+        page.wait_for_url("**/app")
+        for path in INSIDE:
+            look(page, path, label + "-demo")
+
+    # every internal link on the public pages leads somewhere real
+    page, links = tab(), set()
+    for path in PUBLIC:
+        page.goto(SITE + path)
+        links |= {a.split("#")[0].split("?")[0] for a in page.eval_on_selector_all("a[href^='/']", "e => e.map(a => a.getAttribute('href'))")}
+    for link in sorted(links):
+        page.goto(SITE + link)
+        check(f"link {link}", "There is no page here" not in page.inner_text("body"))
+
+    # demo: comparison shows two fixes, report prints, nothing can be changed
+    page.goto(SITE + "/demo")
+    page.get_by_role("button", name="Open the demo").click()
+    page.wait_for_url("**/app")
+    page.goto(SITE + "/app/scans")
+    page.get_by_role("link", name="sample/web-shop").first.click()
+    page.get_by_label("Compare with").select_option(index=1)
+    expect(page.get_by_text("Fixed since then")).to_be_visible()
+    check("demo comparison", re.search(r"Fixed\s+2", page.inner_text("main")) is not None)
+    page.screenshot(path=f"{SHOTS}/compare.png", full_page=True)
+    page.goto(SITE + "/app/plan")
+    check("demo is read-only", page.locator("main select").count() == 0)
+
+    # a person signs up, scans, plans, invites, and leaves
+    page, email = tab(), f"e2e-{uuid.uuid4().hex[:8]}@example.com"
+    page.goto(SITE + "/app/plan")
+    page.get_by_role("link", name="Sign in").click()
+    page.get_by_role("link", name="Create an account").click()
+    expect(page.get_by_role("heading", name="Create your account")).to_be_visible()
+    page.get_by_label("E-mail").fill(email)
+    page.get_by_label("Password").fill("correct horse battery")
+    page.get_by_role("button", name="Create account").click()
+    page.wait_for_url("**/app/plan")
+    check("returns to the page asked for", True)
+    page.get_by_role("link", name="Create an organization").click()
+    page.get_by_label("Name").fill("E2E Ltd")
+    page.get_by_role("button", name="Create organization").click()
+    expect(page.get_by_role("heading", name="E2E Ltd")).to_be_visible()
+    page.get_by_label("E-mail").fill("colleague@example.com")
+    page.get_by_role("button", name="Invite").click()
+    expect(page.get_by_text("Invited, not joined yet")).to_be_visible()
+    page.get_by_role("tab", name="API keys").click()
+    page.get_by_label("Name").fill("Build server")
+    page.get_by_role("button", name="Create key").click()
+    expect(page.get_by_text("Copy this key now")).to_be_visible()
+    page.get_by_role("tab", name="Audit log").click()
+    expect(page.get_by_text("apikey.create")).to_be_visible()
+
+    page.goto(SITE + "/app/scan?check=zip")
+    import io
+    import zipfile
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
+        z.writestr("shop/a.py", "k = RSA.generate(3072)\nh = hashlib.md5(x)\nc = AESGCM(key)\n")
+    page.get_by_label("ZIP file").set_input_files({"name": "shop.zip", "mimeType": "application/zip", "buffer": buffer.getvalue()})
+    page.get_by_label("I own this").check()
+    page.get_by_role("button", name="Start scan").click()
+    page.wait_for_url(re.compile(r"/app/scans/[0-9a-f-]+$"))
+    expect(page.get_by_role("cell", name="a.py:1", exact=False).first).to_be_visible()
+    with page.expect_download() as d:
+        page.get_by_role("button", name="Download CSV").click()
+    check("csv", "RSA" in open(d.value.path()).read())
+    with page.expect_download() as d:
+        page.get_by_role("button", name="Download CBOM").click()
+    check("cbom", {c["name"] for c in json.load(open(d.value.path()))["components"]} == {"RSA", "MD5", "AES-GCM"})
+    page.get_by_role("button", name="Add to migration plan").click()
+    expect(page.get_by_text("Added 2 tasks")).to_be_visible()
+    page.goto(SITE + "/app/plan")
+    page.get_by_label("Status of RSA").select_option("in_progress")
+    expect(page.get_by_label("Status of RSA")).to_have_value("in_progress")
+    page.get_by_label("Due date").first.fill("2027-06-30")
+    page.reload()
+    expect(page.get_by_label("Status of RSA")).to_have_value("in_progress")
+    page.screenshot(path=f"{SHOTS}/plan.png", full_page=True)
+    page.goto(SITE + "/app/inventory")
+    page.get_by_role("button", name="Where").first.click()
+    page.screenshot(path=f"{SHOTS}/inventory.png", full_page=True)
+    page.goto(SITE + "/app/assets")
+    page.get_by_label("Domain name").fill("example.com")
+    page.get_by_role("button", name="Add asset").click()
+    expect(page.get_by_text("_quantumguard.example.com")).to_be_visible()
+    page.screenshot(path=f"{SHOTS}/assets.png", full_page=True)
+    page.goto(SITE + "/app/settings")
+    page.get_by_label("Your password").fill("correct horse battery")
+    page.get_by_role("button", name="Set up").click()
+    expect(page.get_by_alt_text("QR code for your authenticator app")).to_be_visible()
+    secret = re.search(r"Enter this key: (\w+)", page.inner_text("main")).group(1)
+    os.environ.setdefault("JWT_SECRET_KEY", "x" * 40)
+    import time
+    sys.path.insert(0, os.getcwd())
+    from core import totp
+    page.get_by_label("Code from the app").fill(totp.code_at(secret, int(time.time()) // 30 - 1))
+    page.get_by_role("button", name="Turn on").click()
+    expect(page.get_by_text("Save these recovery codes")).to_be_visible()
+    page.get_by_role("button", name="Sign out", exact=True).click()
+    page.goto(SITE + "/sign-in")
+    page.get_by_label("E-mail").fill(email)
+    page.get_by_label("Password").fill("wrong password")
+    page.get_by_role("button", name="Sign in", exact=True).click()
+    expect(page.get_by_text("Incorrect email or password")).to_be_visible()
+    page.get_by_label("Password").fill("correct horse battery")
+    page.get_by_role("button", name="Sign in", exact=True).click()
+    page.get_by_label("Code from your authenticator app").fill(totp.code_at(secret, int(time.time()) // 30))
+    page.get_by_role("button", name="Sign in", exact=True).click()
+    page.wait_for_url("**/app")
+    expect(page.get_by_text("What we found most")).to_be_visible()
+    page.screenshot(path=f"{SHOTS}/overview.png", full_page=True)
+    page.goto(SITE + "/app/settings")
+    page.get_by_label(f"Type {email} to confirm").fill(email)
+    page.get_by_label("Password", exact=True).last.fill("correct horse battery")
+    page.get_by_role("button", name="Delete my account").click()
+    page.wait_for_url(SITE + "/")
+    check("whole journey", True)
+
+    page.goto(SITE + "/contact")
+    page.get_by_label("Name").fill("Ann")
+    page.get_by_label("E-mail").fill("ann@example.com")
+    page.get_by_role("button", name="Send").click()
+    expect(page.get_by_text("Thank you. We have your message")).to_be_visible()
+    page.goto(SITE + "/sign-in?next=//evil.example")
+    check("open redirect refused", "evil" not in page.evaluate("document.body.innerHTML"))
+    browser.close()
+
+sys.exit(bool(problems))

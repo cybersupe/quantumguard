@@ -9,7 +9,7 @@ import api
 from api import app, audit, db_cursor, db_get_membership, get_current_user, limiter
 from core import mailer
 from core.rbac import Perm, can
-from scanner.cbom import ALGORITHMS
+from scanner.cbom import ALGORITHMS, generate_cbom
 from services.accounts import need_db, not_demo
 from services.store import QUANTUM, compare
 
@@ -80,6 +80,17 @@ def compare_scans(scan_id: str, older_id: str, user: dict = Depends(get_current_
         raise HTTPException(status_code=400, detail="Choose two scans of the same target.")
     head = lambda s: {k: s[k] for k in ("id", "target", "score", "created_at")}  # noqa: E731
     return {"new": head(new), "old": head(old), **compare(old["report"], new["report"])}
+
+
+@app.get("/scans/{scan_id}/cbom", tags=["Scans"])
+def scan_cbom(scan_id: str, user: dict = Depends(get_current_user)):
+    need_db()
+    with db_cursor() as cur:
+        scan = get_scan(cur, user, scan_id)
+    report = scan["report"]
+    if not report or report["type"] != "code":
+        raise HTTPException(status_code=409, detail="A CBOM can be made from a saved code scan.")
+    return generate_cbom(report["findings"], repo=scan["target"], score=scan["score"], readiness=report.get("readiness"), accepted=report.get("accepted"))
 
 
 @app.delete("/scans/{scan_id}", tags=["Scans"])
