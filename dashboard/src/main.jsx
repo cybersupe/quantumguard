@@ -1,5 +1,4 @@
-import "@fontsource-variable/archivo/wdth.css";
-import "@fontsource-variable/public-sans";
+import "@fontsource-variable/instrument-sans";
 import "./styles.css";
 import { createRoot, hydrateRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";

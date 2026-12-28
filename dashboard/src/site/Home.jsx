@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { FixPanel, Pick } from "../Fix.jsx";
+import { isQuantum } from "../lib.js";
 import { Lifelines } from "../ui.jsx";
 
 const ROWS = [
@@ -21,6 +23,12 @@ export function StartScan({ light }) {
   </form>);
 }
 
+const SHOWN = ["SHA1", "ECB_MODE", "RSA", "ECC", "SHA256_SIGNED"].map((id) => ({ id, now: !isQuantum(id), when: isQuantum(id) ? "By end of 2030" : "Fix now" }));
+function TryFixes() {
+  const [id, setId] = useState("SHA1");
+  return <div className="fixer" style={{ marginBottom: 0 }}><Pick title="Examples" items={SHOWN} value={id} onPick={setId} /><FixPanel id={id} files={["Example.java"]} /></div>;
+}
+
 export default function Home() {
   return (<>
     <section className="hero"><div className="wrap">
@@ -29,6 +37,7 @@ export default function Home() {
       <div className="row" style={{ marginBottom: "3.25rem" }}><Link className="btn" to="/app/scan">Scan a repository</Link><Link className="btn plain" to="/demo">See the demo</Link></div>
       <Lifelines rows={ROWS} caption={<>Solid: in use today. Striped: deprecated, then disallowed after 2035. Dates are from <a href="https://csrc.nist.gov/pubs/ir/8547/final">NIST IR 8547</a> and NIST's SHA-1 retirement plan. They bind US federal systems, and many buyers and regulators follow them.</>} />
     </div></section>
+    <section className="band" style={{ paddingBottom: 0 }}><div className="wrap"><h2>It shows the fix, not only the problem</h2><p className="quiet" style={{ marginBottom: "1.75rem" }}>Pick an example. In your dashboard you also see each file and line where it was found.</p><TryFixes /></div></section>
     <section className="band"><div className="wrap split">
       <div><h2>Most teams cannot say where their cryptography is</h2><p className="quiet">It sits in old helpers, libraries, certificates and settings. You cannot plan a replacement for something you have not found.</p></div>
       <div className="two ruled">

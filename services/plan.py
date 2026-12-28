@@ -3,7 +3,7 @@
 import datetime
 import uuid
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 import api
@@ -43,7 +43,7 @@ def read_plan(ctx: dict = Depends(require(Perm.SCAN_READ))):
 
 @app.post("/plan/from-scan/{scan_id}", tags=["Plan"])
 @limiter.limit("60/hour")
-def plan_from_scan(request: Request, scan_id: str, ctx: dict = Depends(require(Perm.SCAN_RUN))):
+def plan_from_scan(request: Request, scan_id: str, algorithm: str | None = Query(None, max_length=60), ctx: dict = Depends(require(Perm.SCAN_RUN))):
     not_demo(ctx["user"])
     org_id = ctx["org"]["id"]
     seen = scope(ctx["user"])
@@ -54,12 +54,15 @@ def plan_from_scan(request: Request, scan_id: str, ctx: dict = Depends(require(P
         if scan["org_id"] != org_id:
             raise HTTPException(status_code=409, detail="This scan was made before you joined the organization. Scan again, then add it to the plan.")
         added = 0
-        for name in sorted({f["vulnerability"] for f in _real(scan["report"])}):
+        names = {f["vulnerability"] for f in _real(scan["report"])}
+        if algorithm is not None and algorithm not in names:
+            raise HTTPException(status_code=404, detail="This scan did not find that.")
+        for name in sorted(names if algorithm is None else {algorithm}):
             cur.execute("""INSERT INTO plan_tasks (id, org_id, target_key, target, algorithm) VALUES (%s, %s, %s, %s, %s)
                            ON CONFLICT (org_id, target_key, algorithm) DO NOTHING""", (str(uuid.uuid4()), org_id, scan["target_key"], scan["target"], name))
             added += cur.rowcount
     audit(request, "plan.add", ctx["user"], org_id, f"scan:{scan_id}")
-    return {"added": added, "message": f"Added {added} task{'s' if added != 1 else ''} to your plan." if added else "Everything in this scan is already in your plan."}
+    return {"added": added, "message": f"Added {added} task{'s' if added != 1 else ''} to your plan." if added else "This is already in your plan." if algorithm else "Everything in this scan is already in your plan."}
 
 
 @app.patch("/plan/{task_id}", tags=["Plan"])

@@ -53,10 +53,10 @@ def render(title: str, paragraphs: list[str], button: tuple[str, str] | None = N
     body = "".join(f'<p style="margin:0 0 16px">{html.escape(p)}</p>' for p in paragraphs)
     if button:
         label, url = (html.escape(v, quote=True) for v in button)
-        body += (f'<p style="margin:24px 0"><a href="{url}" style="background:#1b4dd8;color:#fff;padding:12px 20px;'
+        body += (f'<p style="margin:24px 0"><a href="{url}" style="background:#0a4fb8;color:#fff;padding:12px 20px;'
                  f'border-radius:4px;text-decoration:none;font-weight:600">{label}</a></p>'
                  f'<p style="margin:0 0 16px;font-size:13px;color:#52627a">Or open this address: {url}</p>')
-    return (f'<div style="font:16px/1.6 Arial,sans-serif;color:#10243e;max-width:560px;margin:0 auto;padding:24px">'
+    return (f'<div style="font:16px/1.6 Arial,sans-serif;color:#0e1b28;max-width:560px;margin:0 auto;padding:24px">'
             f'<p style="font-weight:700;margin:0 0 24px">QuantumGuard</p><h1 style="font-size:22px;margin:0 0 16px">'
             f'{html.escape(title)}</h1>{body}<p style="margin:32px 0 0;font-size:13px;color:#52627a">'
             f'Mangsri QuantumGuard LLC, Montgomery, Alabama</p></div>')

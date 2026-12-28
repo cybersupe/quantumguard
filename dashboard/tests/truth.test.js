@@ -4,6 +4,8 @@ import { PRODUCTION_API, apiOf, config, policy } from "../vercel.mjs";
 import { expect, test } from "vitest";
 import { INFO, counted, findingsCsv, nameOf, posture, relatedControls, scoreText } from "../src/lib.js";
 import { META } from "../src/site/meta.js";
+import { FIXES, languageOf } from "../src/Fix.jsx";
+import { headline } from "../src/app/Pages.jsx";
 
 const root = path.resolve(import.meta.dirname, "..");
 const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]);
@@ -68,4 +70,18 @@ test("each environment may reach its own API and no other", () => {
   for (const bad of ["http://api.example.com", "https://a.example; script-src *", "https://a.example/x"]) expect(() => policy({ VITE_API_URL: bad })).toThrow();
   expect(fs.existsSync(path.join(root, "vercel.json"))).toBe(false);             // Vercel refuses two configuration files
   expect(config.headers[0].headers.map((h) => h.key)).toEqual(expect.arrayContaining(["Content-Security-Policy", "X-Frame-Options", "X-Content-Type-Options"]));
+});
+
+test("every finding has advice on what to write instead, with examples that really change something", () => {
+  expect(Object.keys(INFO).filter((id) => !FIXES[id])).toEqual([]);
+  for (const [id, fix] of Object.entries(FIXES)) for (const pair of Object.values(fix.code).filter(Boolean)) { expect(pair.length, id).toBe(2); expect(pair[0]).not.toBe(pair[1]); }
+  expect(languageOf("SHA1", ["a.rb", "src/Pay.java"])).toBe("java");
+  expect(languageOf("RSA", ["a.py"])).toBeUndefined();                          // no example we have checked, so none is shown
+});
+
+test("the overview headline counts findings and never says safe", () => {
+  expect(headline({ weak: 2, quantum: 5, code: 2 })).toEqual(["Two things to fix now.", "Five more to replace by the end of 2030."]);
+  expect(headline({ weak: 1, quantum: 0, code: 1 })[0]).toBe("One thing to fix now.");
+  expect(headline({ weak: 0, quantum: 1, code: 1 })[0]).toBe("One thing to replace by the end of 2030.");
+  expect(headline({ weak: 0, quantum: 0, code: 1 })[1]).toMatch(/not proof/);
 });

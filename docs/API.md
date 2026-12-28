@@ -74,7 +74,7 @@ Send a token as `Authorization: Bearer <token>`, or an organization key as `X-AP
 | POST | `/org/transfer` | Hand the organization to another member. The previous owner stays as an admin. | Organization permission `admin:manage` | `email` |
 | GET | `/overview` | Numbers for the overview page | Signed in |  |
 | GET | `/plan` | Migration tasks | Organization permission `scan:read` |  |
-| POST | `/plan/from-scan/{scan_id}` | Add tasks for the findings of a scan | Organization permission `scan:run` |  |
+| POST | `/plan/from-scan/{scan_id}` | Add tasks for the findings of a scan | Organization permission `scan:run` | `algorithm` |
 | DELETE | `/plan/{task_id}` | Delete a task | Organization permission `scan:run` |  |
 | PATCH | `/plan/{task_id}` | Change a task | Organization permission `scan:run` | `status`? `owner_email`? `due_on`? `clear_due`? `note`? |
 | POST | `/public-scan-zip` | Scan an uploaded ZIP file | Anyone. Token or `X-API-Key` raises the limit | `file` |

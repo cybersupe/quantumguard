@@ -15,6 +15,8 @@
 - `ops/backup.sh`, which makes a backup and proves that it can be restored.
 
 ### Changed
+- New design. The first page says in one sentence what to fix now, and shows for each finding why it matters, where it is, and a typical line before and after. Tables for everything else. One top bar replaces the side menu.
+- `/overview` lists where each finding is, and `/plan/from-scan/{id}?algorithm=` adds one finding to the plan.
 - New website and dashboard, built with Vite. Public pages are ready-made HTML, so search engines and slow phones get them at once.
 - Detection follows calls over several lines and reads algorithm names from settings files. See docs/ACCURACY.md for results on other people's test data.
 - Reports are e-mailed by the server through Zoho.

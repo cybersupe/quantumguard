@@ -224,8 +224,20 @@ def test_overview_and_inventory(person, repo):
     scan(user)
     seen = user.call("GET", "/overview").json()
     assert seen["repositories"][0]["quantum"] == 1 and seen["repositories"][0]["findings"] == 2
+    md5 = next(a for a in seen["algorithms"] if a["name"] == "MD5")
+    assert md5["targets"][0]["scan_id"] == seen["repositories"][0]["id"] and md5["targets"][0]["uses"] == 1 and md5["targets"][0]["places"][0]["line"] > 0
     rows = {r["name"]: r["status"] for r in user.call("GET", "/inventory").json()["algorithms"]}
     assert rows == {"RSA": "replace_2030", "MD5": "replace_now", "AES-GCM": "acceptable"}
+
+
+def test_one_finding_can_be_added_to_the_plan(org, repo):
+    member, path = org["member"], f"/plan/from-scan/{scan(org['member'])}"
+    assert member.call("POST", f"{path}?algorithm=MD5").json()["added"] == 1
+    assert member.call("POST", f"{path}?algorithm=MD5").json()["message"] == "This is already in your plan."
+    assert member.call("POST", f"{path}?algorithm=DES").status_code == 404
+    assert [t["algorithm"] for t in member.call("GET", "/plan").json()["tasks"]] == ["MD5"]
+    assert org["viewer"].call("POST", f"{path}?algorithm=RSA").status_code == 403
+    assert member.call("POST", path).json()["added"] == 1
 
 
 def test_report_is_mailed_only_to_yourself(client, person, repo, outbox):

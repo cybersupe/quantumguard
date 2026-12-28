@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useRef, useSt
 import { call, isSignedIn, onConfirmIdentity, onSignedIn, setSignedIn } from "./lib.js";
 
 export const Logo = () => (<>
-  <svg viewBox="0 0 34 26" aria-hidden="true"><circle cx="12" cy="11.5" r="8.5" fill="none" stroke="currentColor" strokeWidth="3.6" /><path d="M12 20h22" stroke="#25a897" strokeWidth="3.6" /></svg>QuantumGuard</>);
+  <svg viewBox="0 0 34 26" aria-hidden="true"><circle cx="12" cy="11.5" r="8.5" fill="none" stroke="currentColor" strokeWidth="3.6" /><path d="M12 20h22" className="logo-line" strokeWidth="3.6" /></svg>QuantumGuard</>);
 
 // ── Who is signed in ─────────────────────────────────────────
 const Me = createContext({ me: null, ready: false, reload: () => {} });

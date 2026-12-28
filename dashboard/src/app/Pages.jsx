@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { PQC, call, day, download, isQuantum, nameOf, plural, scoreText, setSignedIn, when } from "../lib.js";
 import { Confirm, CopyText, Field, Load, Outcome, Severity, useAction, useApi, useMe } from "../ui.jsx";
+import { FixPanel, Pick } from "../Fix.jsx";
 import { CodeReport, Figures, TlsReport } from "./Report.jsx";
 
 const Head = ({ title, children, side }) => <div className="head row between" style={{ alignItems: "flex-start" }}><div><h1>{title}</h1>{children && <p className="quiet">{children}</p>}</div>{side}</div>;
@@ -9,26 +10,56 @@ const Empty = ({ children, to, label }) => <div className="empty"><p>{children}<
 const NeedOrg = ({ what }) => <Empty to="/app/team" label="Create an organization">{what} belong to an organization, so a team can share them. Yours can have just one member.</Empty>;
 const KIND = { github: "Repository", zip: "ZIP file", tls: "Domain", dependency: "Dependencies", unified: "Unified", imported: "Imported" };
 
+const WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"], word = (n) => WORDS[n] || n.toLocaleString();
+const things = (n) => (n === 1 ? "thing" : "things");
+/* The one sentence at the top. It counts findings and never says that something is safe. */
+export function headline({ weak, quantum, code, domains, verified }) {
+  if (weak) return [`${word(weak)} ${things(weak)} to fix now.`, quantum ? `${word(quantum)} more to replace by the end of 2030.` : "Nothing found that only a quantum computer could break."];
+  if (quantum) return [`${word(quantum)} ${things(quantum)} to replace by the end of 2030.`, "Nothing we recognise as weak today."];
+  if (code) return ["No known risks matched.", "This is not proof that none exist."];
+  return [`${verified} of ${plural(domains, "domain")} verified with post-quantum key exchange.`, "Scan your code too, to see where old cryptography is used."];
+}
+function Cells({ n, now, share, children }) { return <div className={now ? "now" : ""} style={{ flex: share }}><div className="cells" aria-hidden="true">{Array.from({ length: n > 12 ? 1 : n }, (_, i) => <i key={i} />)}</div><p>{children}</p></div>; }
+
+function ToFix({ found }) {
+  const { me } = useMe(), act = useAction(), [picked, setPicked] = useState(null), panel = useRef(null);
+  const items = found.map((a) => ({ ...a, id: a.name, now: !isQuantum(a.name), when: isQuantum(a.name) ? `${a.count} by end of 2030` : a.count > 1 ? `${a.count} to fix now` : "Fix now" })).sort((a, b) => b.now - a.now || b.count - a.count);
+  const cur = items.find((a) => a.id === picked) || items[0], targets = cur.targets, more = targets.length - 3;
+  const canPlan = me.org && !me.is_demo && ["owner", "admin", "member"].includes(me.org.role);
+  const pick = (id) => { act.clear(); setPicked(id); if (window.matchMedia("(max-width: 900px)").matches) panel.current.scrollIntoView({ block: "start" }); };
+  const plan = () => act.run(async () => { let added = 0; for (const t of targets) added += (await call(`/plan/from-scan/${t.scan_id}?algorithm=${encodeURIComponent(cur.id)}`, { method: "POST" })).added; return { message: added ? `Added ${plural(added, "task")} to your plan.` : "This is already in your plan." }; });
+  return (<div className="fixer"><Pick title="Findings" items={items} value={cur.id} onPick={pick} />
+    <div ref={panel} style={{ display: "grid", scrollMarginTop: 80 }}><FixPanel id={cur.id} files={targets.flatMap((t) => t.places.map((p) => p.file))}
+      actions={canPlan ? <button className="btn" disabled={act.busy} onClick={plan}>Add to plan</button> : <Link className="btn" to={`/app/scans/${targets[0].scan_id}`}>Open the report</Link>}>
+      <div><p style={{ marginBottom: ".4rem" }}>Found in</p><ul>{targets.slice(0, 3).map((t) => <li key={t.scan_id}><Link to={`/app/scans/${t.scan_id}`}>{t.target}</Link><div className="file">{t.places.slice(0, 3).map((p) => `${p.file}:${p.line}`).join(", ")}{t.uses > 3 && ` and ${t.uses - 3} more`}</div></li>)}{more > 0 && <li>and {plural(more, "more project")}</li>}</ul></div>
+      {(act.done || act.error) && <p className="said" role="status">{act.done || act.error} {act.done && <Link to="/app/plan">Open the plan</Link>}</p>}
+    </FixPanel></div></div>);
+}
+
 export function Overview() {
   const from = useApi("/overview"), { me } = useMe();
-  return (<><Head title="Overview" side={<Link className="btn slim" to="/app/scan">New scan</Link>}>{me.org ? me.org.name : "Your scans"}. Based on the newest scan of each target.</Head><Load from={from}>{(d) => {
-    if (!d.repositories.length && !d.domains.length) return (<><Empty to="/app/scan" label="Run your first scan">Nothing has been scanned yet. Start with a repository or your main domain.</Empty><section><h2>Good first steps</h2><ol><li><Link to="/app/scan?check=domain">Check your main domain</Link> for post-quantum key exchange.</li><li><Link to="/app/scan">Scan a repository</Link> that handles sign-in or payments.</li><li><Link to="/app/team">Create an organization</Link> to plan the work and schedule checks.</li><li><Link to="/app/settings">Turn on two-step sign-in</Link>.</li></ol></section></>);
-    const quantum = d.algorithms.filter((a) => a.quantum).reduce((n, a) => n + a.count, 0), weak = d.algorithms.filter((a) => !a.quantum).reduce((n, a) => n + a.count, 0), top = Math.max(1, ...d.algorithms.map((a) => a.count));
-    const done = (d.tasks.done || 0) + (d.tasks.accepted || 0), all = Object.values(d.tasks).reduce((a, b) => a + b, 0), soon = d.domains.filter((x) => x.certificate_days != null && x.certificate_days <= 30);
+  return (<Load from={from}>{(d) => {
+    if (!d.repositories.length && !d.domains.length) return (<><h1 className="big">Start with one scan.</h1><p className="lead-in">See which cryptography your code and domains use.</p><Empty to="/app/scan" label="Run your first scan">Nothing has been scanned yet. Start with a repository or your main domain.</Empty><section><h2>Good first steps</h2><ol><li><Link to="/app/scan?check=domain">Check your main domain</Link> for post-quantum key exchange.</li><li><Link to="/app/scan">Scan a repository</Link> that handles sign-in or payments.</li><li><Link to="/app/team">Create an organization</Link> to plan the work and schedule checks.</li><li><Link to="/app/settings">Turn on two-step sign-in</Link>.</li></ol></section></>);
+    const sum = (quantum) => d.algorithms.filter((a) => isQuantum(a.name) === quantum).reduce((n, a) => n + a.count, 0), quantum = sum(true), weak = sum(false), verified = d.domains.filter((x) => x.pqc === "negotiated").length;
+    const done = (d.tasks.done || 0) + (d.tasks.accepted || 0), all = Object.values(d.tasks).reduce((a, b) => a + b, 0), soon = d.domains.filter((x) => x.certificate_days != null && x.certificate_days <= 30), partial = d.repositories.filter((r) => !r.complete);
+    const [title, sub] = headline({ weak, quantum, code: d.repositories.length, domains: d.domains.length, verified });
     return (<>
-      <Figures items={[["To replace for quantum", quantum, plural(d.repositories.length, "repository", "repositories")], ["Weak today", weak, "fix these first"], d.domains.length > 0 && ["Domains with post-quantum key exchange", `${d.domains.filter((x) => x.pqc === "supported").length} of ${d.domains.length}`], me.org && ["Plan", all ? `${done} of ${all}` : "Empty", all ? "tasks finished" : "add tasks from a scan"], me.org && ["Scheduled checks", d.assets.scheduled, plural(d.assets.total, "asset")]]} />
-      {soon.length > 0 && <div className="note warn"><p>{soon.map((x) => `${x.target}: certificate expires in ${x.certificate_days} days`).join(". ")}.</p></div>}
-      {d.algorithms.length > 0 && <section><h2>What we found most</h2><div className="bars">{d.algorithms.slice(0, 8).map((a) => <div key={a.name} style={{ display: "contents" }}><span>{nameOf(a.name)}</span><span className="meter"><i className={a.quantum ? "q" : ""} style={{ width: `${(a.count / top) * 100}%` }} /></span><span className="right">{a.count}</span></div>)}</div><p className="hint">Yellow: replace by the end of 2030. Dark: weak today.</p></section>}
-      {d.repositories.length > 0 && <section><h2>Code, lowest score first</h2><table className="table stackable"><thead><tr><th>Target</th><th className="num">Score</th><th className="num">For quantum</th><th className="num">All findings</th><th>Scanned</th></tr></thead><tbody>{d.repositories.slice(0, 10).map((r) => <tr key={r.id}><td data-label="Target"><Link to={`/app/scans/${r.id}`}>{r.target}</Link></td><td data-label="Score" className="num">{scoreText(r.score, r.complete)}</td><td data-label="For quantum" className="num">{r.quantum}</td><td data-label="All findings" className="num">{r.findings}</td><td data-label="Scanned">{day(r.created_at)}</td></tr>)}</tbody></table></section>}
-      {d.domains.length > 0 && <section><h2>Domains</h2><table className="table stackable"><thead><tr><th>Domain</th><th>Grade</th><th>Post-quantum key exchange</th><th>Certificate</th><th>Checked</th></tr></thead><tbody>{d.domains.slice(0, 10).map((r) => <tr key={r.id}><td data-label="Domain"><Link to={`/app/scans/${r.id}`}>{r.target}</Link></td><td data-label="Grade">{r.grade}</td><td data-label="Post-quantum"><span className={`tag ${r.pqc === "supported" ? "teal" : r.pqc === "unknown" ? "" : "amber"}`}>{PQC[r.pqc]}</span></td><td data-label="Certificate">{r.certificate_days != null ? `${r.certificate_days} days left` : "Unknown"}</td><td data-label="Checked">{day(r.created_at)}</td></tr>)}</tbody></table></section>}
-    </>); }}</Load></>);
+      <h1 className="big">{title}</h1><p className="lead-in">{sub}</p>
+      {partial.length > 0 && <div className="note warn"><p>There may be more. The newest scan did not cover everything in: {partial.map((r) => r.target).join(", ")}.</p></div>}
+      {soon.length > 0 && <div className="note warn"><p>{soon.map((x) => `${x.target}: ${x.certificate_days < 0 ? "certificate has expired" : `certificate expires in ${plural(x.certificate_days, "day")}`}`).join(". ")}.</p></div>}
+      {d.algorithms.length > 0 && <><div className="split-bar">{weak > 0 && <Cells n={weak} now share={weak}>Weak now</Cells>}{quantum > 0 && <Cells n={quantum} share={quantum}>Breakable by a future quantum computer</Cells>}</div><ToFix found={d.algorithms} /></>}
+      <Figures items={[me.org && ["Plan", all ? `${done} of ${all}` : "Empty", all ? "tasks finished" : "add tasks from a finding"], me.org && ["Scheduled checks", d.assets.scheduled, `for ${plural(d.assets.total, "asset")}`], ["Projects scanned", d.repositories.length], d.domains.length > 0 && ["Domains with post-quantum key exchange", `${verified} of ${d.domains.length}`, "verified"]]} />
+      {d.repositories.length > 0 && <section><h2>Projects, lowest score first</h2><table className="table stackable"><thead><tr><th>Project</th><th className="num">All findings</th><th className="num">For quantum</th><th>Score out of 100</th><th>Scanned</th></tr></thead><tbody>{d.repositories.slice(0, 10).map((r) => <tr key={r.id}><td data-label="Project" className="strong"><Link to={`/app/scans/${r.id}`}>{r.target}</Link></td><td data-label="All findings" className="num">{r.findings}</td><td data-label="For quantum" className="num">{r.quantum}</td><td data-label="Score"><span className="score"><b>{scoreText(r.score, r.complete)}</b><span className="meter" aria-hidden="true"><i className={r.score < 50 ? "bad" : ""} style={{ width: `${r.score}%` }} /></span></span></td><td data-label="Scanned">{day(r.created_at)}</td></tr>)}</tbody></table></section>}
+      {d.domains.length > 0 && <section><h2>Domains</h2><table className="table stackable"><thead><tr><th>Domain</th><th>Grade</th><th>Post-quantum key exchange</th><th>Certificate</th><th>Checked</th></tr></thead><tbody>{d.domains.slice(0, 10).map((r) => <tr key={r.id}><td data-label="Domain" className="strong"><Link to={`/app/scans/${r.id}`}>{r.target}</Link></td><td data-label="Grade">{r.grade}</td><td data-label="Post-quantum"><span className={`tag ${r.pqc === "negotiated" ? "teal" : r.pqc === "unknown" ? "" : "amber"}`}>{PQC[r.pqc]}</span></td><td data-label="Certificate">{r.certificate_days != null ? `${r.certificate_days} days left` : "Unknown"}</td><td data-label="Checked">{day(r.created_at)}</td></tr>)}</tbody></table></section>}
+    </>); }}</Load>);
 }
 
 export function Scans() {
-  const [text, setText] = useState(""), [search, setSearch] = useState(""), [kind, setKind] = useState(""), [page, setPage] = useState(0);
+  const [query] = useSearchParams(), asked = query.get("search") || "", [text, setText] = useState(asked), [search, setSearch] = useState(asked), [kind, setKind] = useState(""), [page, setPage] = useState(0);
   useEffect(() => { const t = setTimeout(() => { setSearch(text); setPage(0); }, 300); return () => clearTimeout(t); }, [text]);
+  useEffect(() => { setText(asked); setSearch(asked); setPage(0); }, [query]); // eslint-disable-line
   const from = useApi(`/scans?limit=25&offset=${page * 25}&search=${encodeURIComponent(search)}&kind=${kind}`);
-  return (<><Head title="Scans" side={<Link className="btn slim" to="/app/scan">New scan</Link>}>Kept for one year. Open one to see the report or compare it with an earlier scan.</Head>
+  return (<><Head title="Scans">Kept for one year. Open one to see the report or compare it with an earlier scan.</Head>
     <div className="row" style={{ marginBottom: "1rem" }}><input aria-label="Search targets" placeholder="Search targets" style={{ width: 260 }} value={text} onChange={(e) => setText(e.target.value)} /><select aria-label="Type" value={kind} onChange={(e) => { setKind(e.target.value); setPage(0); }}><option value="">All types</option>{Object.entries(KIND).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
     <Load from={from}>{(d) => d.scans.length ? <><table className="table stackable"><thead><tr><th>Target</th><th>Type</th><th className="num">Score</th><th className="num">Findings</th><th>By</th><th>When</th></tr></thead><tbody>{d.scans.map((s) => <tr key={s.id}><td data-label="Target">{s.has_report ? <Link to={`/app/scans/${s.id}`}>{s.target}</Link> : <span title="Made before full reports were saved">{s.target}</span>}</td><td data-label="Type">{KIND[s.scan_type] || s.scan_type}</td><td data-label="Score" className="num">{s.has_report ? scoreText(s.score, s.complete) : s.score}{s.grade && ` (${s.grade})`}</td><td data-label="Findings" className="num">{s.findings}</td><td data-label="By">{s.user_name || "Scheduled check or API"}</td><td data-label="When">{when(s.created_at)}</td></tr>)}</tbody></table>
       <div className="row between" style={{ marginTop: "1rem" }}><span className="quiet">{page * 25 + 1} to {page * 25 + d.scans.length} of {d.total}</span><span className="row"><button className="btn plain slim" disabled={!page} onClick={() => setPage(page - 1)}>Newer</button><button className="btn plain slim" disabled={(page + 1) * 25 >= d.total} onClick={() => setPage(page + 1)}>Older</button></span></div></>
@@ -63,7 +94,7 @@ export function ScanDetail() {
       {ask && <Confirm title="Delete this scan?" text="The report is removed for everyone who can see it. This cannot be undone." label="Delete scan" onClose={() => setAsk(false)} onYes={() => act.run(async () => { await call(`/scans/${id}`, { method: "DELETE" }); go("/app/scans"); return {}; })} />}</>); }}</Load>);
 }
 
-const STATUS = { replace_now: ["Replace now", "red"], replace_2030: ["Replace by end of 2030", "amber"], unknown: ["Unknown", ""], acceptable: ["Fine to keep", "teal"], approved: ["Post-quantum", "teal"] };
+const STATUS = { replace_now: ["Replace now", "red"], replace_2030: ["Replace by end of 2030", "blue"], unknown: ["Unknown", ""], acceptable: ["Fine to keep", "teal"], approved: ["Post-quantum", "teal"] };
 export function Inventory() {
   const from = useApi("/inventory"), [open, setOpen] = useState(null), [status, setStatus] = useState("");
   return (<><Head title="Cryptographic inventory">Every algorithm in the newest scan of each target.</Head><Load from={from}>{(d) => {

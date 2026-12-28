@@ -1,6 +1,7 @@
 """Saved scans: list, open, compare, delete, e-mail; plus the overview and the inventory."""
 
 from collections import Counter, defaultdict
+from itertools import groupby
 
 from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -159,12 +160,16 @@ def overview(user: dict = Depends(get_current_user)):
             tasks = {r["status"]: r["n"] for r in cur.fetchall()}
     code = [r for r in rows if r["report"]["type"] == "code"]
     tls = [r for r in rows if r["report"]["type"] == "tls"]
-    algorithms = Counter(f["vulnerability"] for r in code for f in _real(r["report"]))
+    algorithms, found = Counter(f["vulnerability"] for r in code for f in _real(r["report"])), defaultdict(list)
+    for r in code:
+        for name, uses in groupby(sorted(_real(r["report"]), key=lambda f: f["vulnerability"]), key=lambda f: f["vulnerability"]):
+            uses = list(uses)
+            found[name].append({"scan_id": r["id"], "target": r["target"], "uses": len(uses), "places": [{"file": f["file"], "line": f["line"]} for f in uses[:5]]})
     return {
         "repositories": sorted(({k: r[k] for k in ("id", "target", "score", "created_at")} | {"quantum": sum(f["vulnerability"] in QUANTUM for f in _real(r["report"])), "findings": len(_real(r["report"])), "complete": complete(r["report"])} for r in code), key=lambda r: r["score"]),
         "domains": sorted(({k: r[k] for k in ("id", "target", "score", "created_at")} | {"grade": r["report"]["grade"], "pqc": r["report"]["pqc_key_exchange_status"], "group": r["report"].get("pqc_group"),
                            "certificate_days": (r["report"].get("certificate") or {}).get("days_until_expiry")} for r in tls), key=lambda r: r["score"]),
-        "algorithms": [{"name": n, "count": c, "quantum": n in QUANTUM} for n, c in algorithms.most_common()],
+        "algorithms": [{"name": n, "count": c, "quantum": n in QUANTUM, "targets": sorted(found[n], key=lambda t: -t["uses"])[:50]} for n, c in algorithms.most_common()],
         "trend": trend, "assets": monitored, "tasks": tasks,
     }
 
