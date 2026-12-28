@@ -1,41 +1,24 @@
-# QuantumGuard — 30-Second Product Demo Script
+# Demo script (about 7 minutes)
 
-**Format:** Live narrated screen share  
-**Audience:** Engineering lead, CISO, or technical evaluator  
-**Goal:** Demonstrate time-to-insight and report quality in one uninterrupted flow
+For an engineering lead or security buyer, once 4.0 is online. Open the site ten minutes early, because the free server can take a minute to wake up.
 
----
+1. **Start with their domain.** Check one they own, with their agreement. Show whether the server accepts post-quantum key exchange.
+2. **Open the demo.** Say that the company is a sample, and that the results are real scans of our outdated sample code.
+3. **Overview, then one scan.** Open a finding: file, line, confidence, replacement.
+4. **Compare.** Show what was fixed between two scans.
+5. **Migration plan.** Show owner, date and uses left.
+6. **Export.** PDF for a manager, CBOM for tools.
+7. **Offer a pilot.** Agree on one repository and one domain, who gives permission, and what a good result is.
 
-## Script (30 seconds)
+## Say
 
-> "QuantumGuard tells you exactly where your codebase is exposed to harvest-now-decrypt-later attacks — in under 30 seconds."
+- It finds algorithm use by file and line in eight languages, and tests TLS for post-quantum key exchange.
+- Code is deleted when the scan ends. We keep file names, line numbers and algorithms.
+- It misses things. The first-try results on other people's test data are public in docs/ACCURACY.md.
 
-*[Paste a GitHub URL into the input field — use `github.com/OWASP/WebGoat` or a prepared internal example.]*
+## Do not say
 
-> "I'll paste a public repo and hit scan."
-
-*[Click Run Scan. The terminal-style console fills with live scan logs.]*
-
-> "You can see it cloning the repo, walking the file tree, and matching against 58 NIST-aligned cryptographic patterns in real time."
-
-*[Results appear — risk score, finding count, severity breakdown.]*
-
-> "This repo scores 42 out of 100 — two critical findings: RSA-2048 and ECC P-256, both quantum-vulnerable by 2030 under NIST's current deprecation timeline."
-
-*[Click a finding to expand it.]*
-
-> "Every finding shows you the exact file and line, the detection confidence, why it's flagged, the business impact, and the CRYSTALS-Kyber or CRYSTALS-Dilithium migration path."
-
-*[Click Download PDF.]*
-
-> "One click exports a board-ready PDF — risk score, findings table, executive summary, and a NIST-aligned remediation roadmap. No account required for public repos."
-
----
-
-## Key talking points
-
-- **No code retained** — repository is scanned in memory and discarded after the request
-- **NIST FIPS 203/204/205 aligned** — patterns track the algorithms deprecated in NIST IR 8547
-- **Actionable output** — every finding links directly to the specific file, line, and PQC migration path
-- **Board-ready exports** — PDF, CSV, and CBOM JSON from a single scan
-- **Zero setup** — no agents, no CI integration required for an initial assessment
+- That a high score means quantum-safe, or that a report proves compliance.
+- That we have certifications, an uptime promise, partners or customers that we do not have.
+- That there is single sign-on, or a ready-made GitHub, Jira or Slack integration.
+- That a contractor rule already binds their company. Check the current state first.

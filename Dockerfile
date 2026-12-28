@@ -9,6 +9,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY api.py main.py ./
 COPY core ./core
 COPY scanner ./scanner
+COPY services ./services
+COPY examples ./examples
 
 RUN useradd --system --no-create-home --uid 10001 quantumguard
 USER 10001
