@@ -35,7 +35,7 @@ QuantumGuard finds them in 30 seconds, for free.
 - ⚡ **AI Fix Suggestions** — One-click NIST-approved migration code
 - 🔄 **GitHub Actions Gate** — Blocks PRs with CRITICAL findings automatically
 - 🏢 **Org/Team Dashboard** — Multi-tenant with role-based access
-- 💳 **Stripe Billing** — Free, Pro ($49/mo), Team ($199/mo)
+- 💳 **Free beta** — every feature, no card needed
 
 ---
 
@@ -203,8 +203,9 @@ This blocks any PR with more than 10 critical findings or score below 60.
 
 ## Pricing
 
-| Plan | Price | Scans/Day | Key Features |
-|------|-------|-----------|-------------|
+Free during the beta, with no card needed: 10 scans a day without an account, 100 when signed in.
+
+------|-------|-----------|-------------|
 | Free | $0 | 10 | Code scan, TLS analyzer, PDF report, NIST guidance |
 | Pro | $49/mo | 100 | Everything + dependency scanner, GitHub Actions gate, API access |
 | Team | $199/mo | 500 | Everything + org dashboard, multi-repo |

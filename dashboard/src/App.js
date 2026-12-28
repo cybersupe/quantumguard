@@ -8,6 +8,11 @@ import { AuthProvider, useAuth } from "./AuthContext";
 
 const API = process.env.REACT_APP_API_URL || "https://quantumguard-api.onrender.com";
 
+// Free beta: no prices, checkout or upgrade prompts. Build with REACT_APP_BILLING=on (and set
+// BILLING_ENABLED=true on the API) to bring the paid plans back.
+const BILLING_ON = process.env.REACT_APP_BILLING === "on";
+const BETA_DAILY_SCANS = 100;
+
 // Headers proving who is signed in: QuantumGuard token, or a fresh Google (Firebase) ID token.
 const accountHeaders = async (jwtToken) => {
   const token = jwtToken || (auth.currentUser ? await auth.currentUser.getIdToken() : null);
@@ -184,10 +189,10 @@ function Sidebar({ active, setActive, user, plan, onLogin, onLogout, onUpgrade, 
                   <div style={{ fontSize:12,color:C.text,fontWeight:600 }}>
                     {(displayUser.name||displayUser.displayName||displayUser.email||"User").split(" ")[0]}
                   </div>
-                  <div style={{ fontSize:10,color:plan==="pro"?C.green:C.muted,fontWeight:plan==="pro"?700:400 }}>{plan==="pro"?"⚡ Pro Plan":"Free Plan"}</div>
+                  <div style={{ fontSize:10,color:plan==="pro"?C.green:C.muted,fontWeight:plan==="pro"?700:400 }}>{plan==="pro"?"⚡ Pro Plan":BILLING_ON?"Free Plan":"Free beta"}</div>
                 </div>
               </div>
-              {plan!=="pro" && (
+              {BILLING_ON && plan!=="pro" && (
                 <button onClick={onUpgrade} style={{ width:"100%",padding:"7px",borderRadius:8,background:C.green,border:"none",color:C.white,cursor:"pointer",fontSize:11,fontWeight:600,marginBottom:6 }}>Upgrade to Pro</button>
               )}
               {plan==="pro" && (
@@ -878,7 +883,11 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
   const handleScan = async () => {
     if (user) {
       const { allowed } = await canUserScan(user.uid);
-      if (!allowed) { setShowUpgrade(true); return; }
+      if (!allowed) {
+        if (BILLING_ON) setShowUpgrade(true);
+        else setError(`You have used today's ${BETA_DAILY_SCANS} free scans. Please come back tomorrow.`);
+        return;
+      }
     }
     setLoading(true); setError(null); setResult(null); setChecklist({}); setSaved(false); setRating(0); setRatingComment(""); setRatingSubmitted(false);
     retryAttemptsRef.current = 0;
@@ -2885,7 +2894,7 @@ const NAV_GROUPS_HP = [
   { label:"Product", items:[{icon:"⬡",title:"Quantum Scanner",desc:"AST-level crypto vulnerability scanning"},{icon:"⛨",title:"CI/CD Security Gate",desc:"Block weak crypto before it ships"},{icon:"◈",title:"TLS Analyzer",desc:"Audit TLS configs end-to-end"},{icon:"⟳",title:"Crypto Agility Checker",desc:"Measure migration readiness"},{icon:"▦",title:"Executive Reports",desc:"Board-ready risk summaries"}]},
   { label:"Solutions", items:[{icon:"{}",title:"Developers",desc:"Shift-left crypto hygiene"},{icon:"⚿",title:"Security Teams",desc:"Enterprise vulnerability management"},{icon:"⚙",title:"DevOps",desc:"Pipeline-native enforcement"},{icon:"◈",title:"CISOs",desc:"Quantum risk posture dashboards"},{icon:"⬡",title:"Financial Services",desc:"FIPS & PQC compliance"},{icon:"✚",title:"Healthcare",desc:"HIPAA + quantum-safe data"},{icon:"⛨",title:"Government",desc:"NIST FIPS 203/204/205 readiness"}]},
   { label:"Platform", items:[{icon:"◉",title:"Overview",desc:"How QuantumGuard works"},{icon:"⌥",title:"API",desc:"REST & GraphQL endpoints"},{icon:"⧉",title:"GitHub Actions",desc:"One-line workflow integration"},{icon:"◈",title:"Developer Docs",desc:"Guides, references, SDKs"},{icon:"⬡",title:"Integrations",desc:"Jira, Slack, ServiceNow & more"}]},
-  { label:"Pricing", items:[{icon:"○",title:"Free",desc:"Up to 3 scans/month"},{icon:"◈",title:"Pro",desc:"$49/mo — unlimited scans"},{icon:"⬡",title:"Team",desc:"$199/mo — org-wide coverage"},{icon:"⛨",title:"Enterprise",desc:"Custom SLAs & on-prem"}]},
+  { label:"Pricing", items:!BILLING_ON ? [{icon:"○",title:"Free",desc:"All features free during beta"}] : [{icon:"○",title:"Free",desc:"Up to 3 scans/month"},{icon:"◈",title:"Pro",desc:"$49/mo — unlimited scans"},{icon:"⬡",title:"Team",desc:"$199/mo — org-wide coverage"},{icon:"⛨",title:"Enterprise",desc:"Custom SLAs & on-prem"}]},
   { label:"Resources", items:[{icon:"✍",title:"Blog",desc:"PQC research & news"},{icon:"◈",title:"Documentation",desc:"Full product reference"},{icon:"⬡",title:"PQC Guide",desc:"Post-quantum explained simply"},{icon:"⛨",title:"NIST Standards",desc:"FIPS 203, 204, 205 breakdown"},{icon:"◉",title:"Customer Stories",desc:"Real migration case studies"}]},
 ];
 const NAV_MAP = {"Quantum Scanner":"scan","CI/CD Security Gate":"scan","TLS Analyzer":"tls","Crypto Agility Checker":"agility","Executive Reports":"nist","Developers":"scan","Security Teams":"scan","DevOps":"scan","CISOs":"unified","Financial Services":"scan","Healthcare":"scan","Government":"nist","Overview":"scan","API":"docs","GitHub Actions":"docs","Developer Docs":"docs","Integrations":"docs","Free":"scan","Pro":"scan","Team":"scan","Enterprise":"scan","Blog":"team","Documentation":"docs","PQC Guide":"docs","NIST Standards":"nist","Customer Stories":"team"};
@@ -3363,11 +3372,12 @@ function TermsPage() {
         </Section>
 
         <Section id="payment" title="8. Payment & Billing">
-          {["Pro ($49/month) and Team ($199/month) plans are billed monthly in advance via Stripe.",
+          {(BILLING_ON ? ["Pro ($49/month) and Team ($199/month) plans are billed monthly in advance via Stripe.",
             "Subscriptions automatically renew unless cancelled before the renewal date.",
             "Cancellation takes effect at the end of the current billing period — no mid-period refunds.",
             "Pricing changes require 30 days written notice to active subscribers.",
-          ].map((t,i) => <Item key={i}>{t}</Item>)}
+          ] : ["QuantumGuard is free during the beta. No payment is taken and no card is needed.",
+            "If paid plans are introduced later, they are optional and nobody is charged without agreeing first."]).map((t,i) => <Item key={i}>{t}</Item>)}
           <P>Billing questions: <a href="mailto:billing@quantumguard.site" style={{ color:green, textDecoration:"none" }}>billing@quantumguard.site</a></P>
         </Section>
 
@@ -3959,25 +3969,28 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
   ];
 
   const PRICING_FAQ = [
-    { q:"Is there a free trial for Pro or Team?",
-      a:"Yes — Pro comes with a 14-day free trial. No credit card required to start. Cancel any time before the trial ends and you won't be charged." },
+    { q:"Is QuantumGuard really free?",
+      a:`Yes. Everything is free during the beta and no card is needed. To keep the service fast there is a daily limit: 10 scans without an account, or ${BETA_DAILY_SCANS} when signed in.` },
     { q:"Is my source code stored anywhere?",
-      a:"No. All scans run in-memory on Render's infrastructure and are discarded immediately after results are returned. We do not write your source code to a database or any persistent storage." },
+      a:"No. Your code is extracted to a private temporary folder for the scan and deleted when the scan ends. We do not write your source code to a database or any persistent storage." },
     { q:"Do you support private GitHub repositories?",
       a:"Yes. Provide a read-only personal access token when scanning a private repo. The token is used only for the duration of the request — it is never logged, stored, or used for any other purpose." },
     { q:"What languages are supported?",
-      a:"Python, JavaScript, TypeScript, Java, Go, Rust, C, and C++. Dependency manifests (requirements.txt, package.json, pom.xml, go.mod) are scanned across all plans. Additional language support is on the roadmap." },
+      a:"Python, JavaScript, TypeScript, Java, Go, Rust, C, and C++. Dependency manifests (requirements.txt, package.json, pom.xml, go.mod) are scanned too. Additional language support is on the roadmap." },
     { q:"What counts as one scan?",
       a:"Each code ZIP, GitHub URL, or TLS domain submission counts as one scan. Multiple findings within a single submission count only once toward your daily limit." },
     { q:"How does the GitHub Actions CI/CD gate work?",
-      a:"QuantumGuard publishes a GitHub Action that calls the API on every PR. If findings at or above your configured severity threshold are detected, the check fails and the merge is blocked. Available on Pro and above." },
-    { q:"Can I upgrade, downgrade, or cancel?",
-      a:"Yes — at any time from the billing portal. Upgrades take effect immediately. Downgrades take effect at the end of the current billing period." },
+      a:"QuantumGuard publishes a GitHub Action that calls the API on every PR. If findings at or above your configured severity threshold are detected, the check fails and the merge is blocked." },
+    { q:"Will you charge me later?",
+      a:"Not without asking. If paid plans are introduced they will be optional, and you would have to choose one yourself." },
     { q:"What is a Cryptographic Bill of Materials (CBOM)?",
       a:"A CBOM is a structured JSON inventory of every cryptographic primitive found in your codebase — algorithm, key size, file, line, and NIST migration recommendation. It follows the CycloneDX schema and is suitable for audits and board reporting." },
   ];
 
-  const PRICING = [
+  const PRICING = !BILLING_ON ? [
+    { name:"Free beta", price:"$0", period:"", desc:"Every feature, no card needed", highlight:true, cta:"Start Free",
+      features:["10 scans/day without an account",`${BETA_DAILY_SCANS} scans/day when signed in`,"Code, dependency and TLS scans","PDF, CSV and CBOM export","Organizations, roles and audit log","API keys for CI/CD"] },
+  ] : [
     { name:"Free",       price:"$0",    period:"",    desc:"For developers exploring PQC",     features:["10 scans/day","RSA, ECC, DH detection","TLS analyzer","PDF + CSV + CBOM export","Dependency scanner"],     cta:"Start Free — No Signup",  highlight:false },
     { name:"Pro",        price:"$49",   period:"/mo", desc:"For security-conscious teams",     features:["100 scans/day","All 12 vuln types","NIST migration guidance","GitHub Actions CI gate","REST API access"],   cta:"Start Free Trial",        highlight:true  },
     { name:"Team",       price:"$199",  period:"/mo", desc:"Org-wide visibility & compliance", features:["500 scans/day","Everything in Pro","Organization dashboard","Webhook notifications","Priority support"],     cta:"Start Free Trial",        highlight:false },
@@ -4494,15 +4507,15 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
         <div className="qg-wrap">
           <div style={{ textAlign:"center",marginBottom:48 }}>
             <div className="qg-label">Pricing</div>
-            <h2 style={{ fontSize:"clamp(24px,3.2vw,40px)",fontWeight:800,letterSpacing:"-.03em" }}>Start free. Scale when you're ready.</h2>
-            <p style={{ color:"#6b7280",marginTop:10,fontSize:15 }}>No credit card required. No hidden limits on the free plan.</p>
+            <h2 style={{ fontSize:"clamp(24px,3.2vw,40px)",fontWeight:800,letterSpacing:"-.03em" }}>{BILLING_ON ? "Start free. Scale when you're ready." : "Free while we are in beta."}</h2>
+            <p style={{ color:"#6b7280",marginTop:10,fontSize:15 }}>No credit card required.</p>
           </div>
-          <div className="qg-pricing-g" style={{ display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:18,marginBottom:56 }}>
+          <div className="qg-pricing-g" style={BILLING_ON ? { display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:18,marginBottom:56 } : { maxWidth:380,margin:"0 auto 56px" }}>
             {PRICING.map(plan => (
               <div key={plan.name} style={{ background:"#fff",border:plan.highlight?"2px solid #22c55e":"1.5px solid #e8edf3",borderRadius:18,padding:"28px 22px",position:"relative",boxShadow:plan.highlight?"0 8px 36px rgba(34,197,94,.14)":"0 2px 12px rgba(0,0,0,.04)",transform:plan.highlight?"scale(1.04)":"none",transition:"all .25s" }}
                 onMouseEnter={e=>{if(!plan.highlight){e.currentTarget.style.borderColor="#22c55e";e.currentTarget.style.transform="translateY(-2px)";}}}
                 onMouseLeave={e=>{if(!plan.highlight){e.currentTarget.style.borderColor="#e8edf3";e.currentTarget.style.transform="none";}}}>
-                {plan.highlight&&<div style={{ position:"absolute",top:-13,left:"50%",transform:"translateX(-50%)",background:"#22c55e",color:"#fff",fontSize:10,fontWeight:700,letterSpacing:".06em",padding:"4px 14px",borderRadius:100,whiteSpace:"nowrap" }}>MOST POPULAR</div>}
+                {BILLING_ON&&plan.highlight&&<div style={{ position:"absolute",top:-13,left:"50%",transform:"translateX(-50%)",background:"#22c55e",color:"#fff",fontSize:10,fontWeight:700,letterSpacing:".06em",padding:"4px 14px",borderRadius:100,whiteSpace:"nowrap" }}>MOST POPULAR</div>}
                 <div style={{ fontWeight:700,fontSize:15,marginBottom:4 }}>{plan.name}</div>
                 <div style={{ fontSize:12,color:"#9ca3af",marginBottom:16 }}>{plan.desc}</div>
                 <div style={{ display:"flex",alignItems:"baseline",gap:2,marginBottom:18 }}>
@@ -4527,7 +4540,7 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
           </div>
 
           {/* ── Comparison Table ── */}
-          <div>
+          {BILLING_ON && <div>
             <h3 style={{ fontSize:20,fontWeight:800,letterSpacing:"-.02em",marginBottom:28,textAlign:"center",color:"#0f172a" }}>Full feature comparison</h3>
             <div style={{ overflowX:"auto",borderRadius:16,border:"1.5px solid #e8edf3",background:"#fff",boxShadow:"0 4px 24px rgba(0,0,0,.05)" }}>
               <table style={{ width:"100%",borderCollapse:"collapse",minWidth:600 }}>
@@ -4567,7 +4580,7 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
                 </tbody>
               </table>
             </div>
-          </div>
+          </div>}
 
           {/* ── FAQ ── */}
           <div style={{ marginTop:64 }}>
@@ -4732,9 +4745,10 @@ function BillingPage({ user, plan, onUpgrade, onManageBilling }) {
 
   const effectivePlan = info?.plan || plan;
   const scansToday = info?.scans_today || 0;
-  const scansLimit = effectivePlan === "pro" ? "∞" : 10;
+  const dailyLimit = BILLING_ON ? 10 : BETA_DAILY_SCANS;
+  const scansLimit = effectivePlan === "pro" ? "∞" : dailyLimit;
   const totalScans = info?.total_scans || 0;
-  const usagePct = effectivePlan === "pro" ? 0 : Math.min(100, (scansToday / 10) * 100);
+  const usagePct = effectivePlan === "pro" ? 0 : Math.min(100, (scansToday / dailyLimit) * 100);
 
   const StatCard = ({ icon, label, value, sub }) => (
     <div style={{ background:C.panel, border:`1px solid ${C.panelBorder}`, borderRadius:12, padding:"18px 20px" }}>
@@ -4798,7 +4812,7 @@ function BillingPage({ user, plan, onUpgrade, onManageBilling }) {
                 ) : (
                   <>
                     <div style={{ fontSize:28, fontWeight:800, color:C.text, marginBottom:4 }}>Free</div>
-                    <div style={{ fontSize:12, color:C.muted }}>10 scans per day · GitHub repos only · PDF report export</div>
+                    <div style={{ fontSize:12, color:C.muted }}>{BILLING_ON ? "10 scans per day · PDF report export" : `Free during beta · ${BETA_DAILY_SCANS} scans per day · all features included`}</div>
                   </>
                 )}
               </div>
@@ -4808,7 +4822,7 @@ function BillingPage({ user, plan, onUpgrade, onManageBilling }) {
                     <button onClick={onManageBilling} style={{ padding:"9px 18px", borderRadius:8, background:"transparent", border:`1px solid ${C.greenMid}`, color:C.green, cursor:"pointer", fontSize:12, fontWeight:600 }}>Manage Billing ↗</button>
                     <button onClick={() => setShowCancelModal(true)} style={{ padding:"9px 18px", borderRadius:8, background:"transparent", border:"1px solid rgba(239,68,68,0.3)", color:"rgba(239,68,68,0.7)", cursor:"pointer", fontSize:12, fontWeight:600 }}>Cancel Plan</button>
                   </>
-                ) : (
+                ) : BILLING_ON && (
                   <button onClick={onUpgrade} style={{ padding:"10px 22px", borderRadius:8, background:"linear-gradient(135deg,#22c55e,#16a34a)", border:"none", color:"#fff", cursor:"pointer", fontSize:13, fontWeight:700, boxShadow:"0 4px 14px rgba(34,197,94,0.35)" }}>Upgrade to Pro →</button>
                 )}
               </div>
@@ -4819,7 +4833,7 @@ function BillingPage({ user, plan, onUpgrade, onManageBilling }) {
           <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))", gap:14, marginBottom:20 }}>
             <StatCard icon="📊" label="Total Scans" value={totalScans} sub="All time" />
             <StatCard icon="📅" label="Scans Today" value={scansToday} sub={effectivePlan==="pro" ? "Unlimited" : `of ${scansLimit} daily`} />
-            <StatCard icon="🔑" label="Plan Limit" value={effectivePlan==="pro" ? "∞" : "10/day"} sub={effectivePlan==="pro" ? "Unlimited scans" : "Upgrade for unlimited"} />
+            <StatCard icon="🔑" label="Plan Limit" value={effectivePlan==="pro" ? "∞" : `${dailyLimit}/day`} sub={effectivePlan==="pro" ? "Unlimited scans" : BILLING_ON ? "Upgrade for unlimited" : "Free during beta"} />
             <StatCard icon="📆" label="Renewal" value={info?.next_billing_date ? fmtDate(info.next_billing_date) : (effectivePlan==="pro" ? "Active" : "—")} sub={effectivePlan==="pro" ? "Auto-renews" : "No subscription"} />
           </div>
 
@@ -4828,17 +4842,17 @@ function BillingPage({ user, plan, onUpgrade, onManageBilling }) {
             <div style={{ background:C.panel, border:`1px solid ${C.panelBorder}`, borderRadius:12, padding:"18px 20px", marginBottom:20 }}>
               <div style={{ display:"flex", justifyContent:"space-between", marginBottom:10 }}>
                 <span style={{ fontSize:13, fontWeight:600, color:C.text }}>Daily Scan Usage</span>
-                <span style={{ fontSize:12, color: scansToday >= 10 ? C.red : C.textMid }}>{scansToday} / 10 scans</span>
+                <span style={{ fontSize:12, color: scansToday >= dailyLimit ? C.red : C.textMid }}>{scansToday} / {dailyLimit} scans</span>
               </div>
               <div style={{ height:8, borderRadius:4, background:"rgba(255,255,255,0.06)", overflow:"hidden" }}>
                 <div style={{ height:"100%", width:`${usagePct}%`, borderRadius:4, background: usagePct >= 100 ? C.red : usagePct >= 70 ? C.amber : C.green, transition:"width 0.4s" }} />
               </div>
-              {scansToday >= 10 && <div style={{ fontSize:11, color:C.red, marginTop:6 }}>Daily limit reached — upgrade or wait until midnight UTC.</div>}
+              {scansToday >= dailyLimit && <div style={{ fontSize:11, color:C.red, marginTop:6 }}>Daily limit reached. Please come back tomorrow.</div>}
             </div>
           )}
 
           {/* Pro features list */}
-          {effectivePlan !== "pro" && (
+          {BILLING_ON && effectivePlan !== "pro" && (
             <div style={{ background:"rgba(34,197,94,0.04)", border:"1px solid rgba(34,197,94,0.15)", borderRadius:12, padding:"18px 20px" }}>
               <div style={{ fontSize:13, fontWeight:700, color:C.green, marginBottom:12 }}>What you get with Pro — $49/month</div>
               <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))", gap:8 }}>
@@ -4933,7 +4947,7 @@ function AppInner() {
       });
   }, [pendingPlanRefresh, user, jwtToken, checkoutSession]);
 
-  const handleUpgrade = () => setShowUpgradeModal(true);
+  const handleUpgrade = () => { if (!user) setAuthModal("login"); else if (BILLING_ON) setShowUpgradeModal(true); };
   const handleUpgradeCheckout = async () => {
     if (!user) { setAuthModal("login"); return; }
     setUpgradeLoading(true); setCheckoutError(null);

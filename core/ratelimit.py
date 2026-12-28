@@ -5,9 +5,10 @@ import os
 
 from starlette.requests import Request
 
+# "free" is the signed-in beta allowance. Lower it with QUOTA_FREE when paid plans return.
 DAILY_SCANS = {
     "anonymous": int(os.getenv("QUOTA_ANONYMOUS", "10")),
-    "free": int(os.getenv("QUOTA_FREE", "10")),
+    "free": int(os.getenv("QUOTA_FREE", "100")),
     "pro": int(os.getenv("QUOTA_PRO", "1000")),
     "enterprise": int(os.getenv("QUOTA_ENTERPRISE", "5000")),
 }

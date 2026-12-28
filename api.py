@@ -54,7 +54,7 @@ import json
 from core import keys as org_keys
 from core.archive import UnsafeArchive, safe_extract
 from core.netguard import BlockedTarget, parse_github_url
-from core.ratelimit import client_ip, daily_quota
+from core.ratelimit import DAILY_SCANS, client_ip, daily_quota
 from core.rbac import ASSIGNABLE_ROLES, Perm, can
 
 try:
@@ -170,6 +170,8 @@ ENVIRONMENT                 = os.getenv("ENVIRONMENT", "production")
 if stripe is not None:
     stripe.api_key = os.getenv("STRIPE_SECRET_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "")
+# Off during the free beta: no new checkouts. Existing subscribers can still manage and cancel.
+BILLING_ENABLED       = os.getenv("BILLING_ENABLED", "false").lower() == "true"
 STRIPE_PRO_PRICE_ID   = os.getenv("STRIPE_PRO_PRICE_ID", "")
 FRONTEND_URL          = os.getenv("FRONTEND_URL", "https://quantumguard.site")
 CORS_ORIGINS = [o.strip().rstrip("/") for o in os.getenv(
@@ -1749,6 +1751,8 @@ def _owned_subscriptions(account: dict, customer_id: Optional[str]) -> list:
 @app.post("/create-checkout-session")
 @limiter.limit("5/minute")
 def create_checkout_session(request: Request, body: BillingBody, account: dict = Depends(get_account)):
+    if not BILLING_ENABLED:
+        raise HTTPException(status_code=403, detail="QuantumGuard is free during the beta. There is nothing to buy.")
     _need_stripe()
     try:
         session = stripe.checkout.Session.create(
@@ -1850,7 +1854,7 @@ def billing_info(request: Request, body: BillingBody, account: dict = Depends(ge
     result: dict = {
         "plan": account.get("plan") or "free", "next_billing_date": None,
         "scans_today": 0, "total_scans": account.get("scan_count") or 0,
-        "scans_limit": 10, "subscription_status": None,
+        "scans_limit": DAILY_SCANS["free"], "subscription_status": None,
     }
     if account["kind"] == "firebase" and _firebase_ready:
         try:

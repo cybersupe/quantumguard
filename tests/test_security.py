@@ -246,6 +246,11 @@ def test_billing_ignores_identity_in_the_body(client, person, monkeypatch):
     assert attacker.call("POST", "/customer-portal", json={}).status_code == 404
 
 
+def test_no_checkout_during_the_free_beta(client, person, monkeypatch):
+    monkeypatch.setattr(api, "stripe", FakeStripe())
+    assert person().call("POST", "/create-checkout-session", json={}).status_code == 403
+
+
 def test_paying_customer_gets_pro(client, person, monkeypatch):
     buyer = person()
     monkeypatch.setattr(api, "stripe", FakeStripe(owner=buyer.id))

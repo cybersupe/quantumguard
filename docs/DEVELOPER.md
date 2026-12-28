@@ -87,7 +87,8 @@ shown once. Send it as `X-API-Key` to the scan endpoints. Keys cannot administer
 - No MFA or SSO/SAML.
 - Tenant isolation is enforced in queries and tested; PostgreSQL row-level security is not added yet.
 - Google sign-ins cannot use organisations and keep their history in Firestore.
-- Billing is per user. Organisation subscriptions and seats do not exist.
+- Payments are off during the free beta (`BILLING_ENABLED`, `REACT_APP_BILLING`). Organisation subscriptions and seats do not exist.
+- API keys and the audit log have no screens yet; use the API.
 - Rate limits are per process unless Redis is configured.
 - Full scan results are not stored, so scans cannot be compared over time.
 - JavaScript, Go, Java, Rust and C use text patterns, not parsing. Expect some wrong findings.
