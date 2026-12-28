@@ -191,3 +191,9 @@ body {
 ::-webkit-scrollbar-track { background: #f0fdf4; }
 ::-webkit-scrollbar-thumb { background: #86efac; border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: #16a34a; }
+
+/* Shown while the API works: there is no real percentage to report */
+.qg-indeterminate { height: 3px; background: linear-gradient(90deg, transparent, #22c55e, transparent) 0 0 / 40% 100% no-repeat; animation: qg-slide 1.4s linear infinite; }
+@keyframes qg-slide { from { background-position: -60% 0; } to { background-position: 160% 0; } }
+@media (prefers-reduced-motion: reduce) { .qg-indeterminate { animation: none; background: #22c55e; } }
+:focus-visible { outline: 2px solid #22c55e; outline-offset: 2px; }

@@ -211,3 +211,20 @@ def test_pqc_probe_against_a_real_openssl_server(tmp_path, groups, expected):
 def test_tls_grades(version, cipher, bits, pqc, grade):
     result = tls_analyzer.score_tls(version, cipher, bits, pqc)
     assert tls_analyzer.grade_tls(result["score"], pqc, version, result["issues"])[0] == grade
+
+
+def test_unchecked_parts_are_left_out_of_the_unified_score():
+    from scanner.unified_risk_engine import calculate_unified_quantum_risk
+    result = calculate_unified_quantum_risk([], {"agility_score": 100}, None)
+    assert result["quantum_risk_score"] == 100 and result["component_scores"]["tls_score"] is None
+    result = calculate_unified_quantum_risk([], {"agility_score": 100}, {"tls_score": 0})
+    assert result["quantum_risk_score"] == 70
+
+
+def test_results_never_claim_safety():
+    from scanner.scan import generate_score_explanation
+    from scanner.unified_risk_engine import calculate_unified_quantum_risk
+    finding = {"vulnerability": "SHA1", "severity": "HIGH", "confidence": "MEDIUM", "file": "a.py"}
+    text = json.dumps([generate_score_explanation([], 100), generate_score_explanation([finding], 88),
+                       calculate_unified_quantum_risk([], {"agility_score": 100}, None)]).lower()
+    assert "quantum posture" not in text and "appears clean" not in text and "enterprise_pilot" not in text

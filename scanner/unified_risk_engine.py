@@ -43,7 +43,7 @@ def _risk_level(score: int) -> str:
 
 def _business_summary(score: int, clean: bool) -> str:
     if clean:
-        return "Code appears clean. No exploitable crypto risks detected. Continue monitoring NIST PQC updates."
+        return "No high-risk cryptography matched our rules. This is not proof that none exists."
     if score >= 85:
         return "Strong current posture. Continue monitoring post-quantum migration readiness."
     if score >= 70:
@@ -190,18 +190,18 @@ def calculate_code_risk_score(findings: List[Dict[str, Any]]) -> int:
     return max(0, min(100, int(round(score))))
 
 
-def calculate_agility_risk_score(agility_result: Optional[Dict[str, Any]]) -> int:
+def calculate_agility_risk_score(agility_result: Optional[Dict[str, Any]]) -> Optional[int]:
     if not agility_result:
-        return 50
+        return None
     score = agility_result.get("agility_score")
-    return _clamp(score) if score is not None else 50
+    return _clamp(score) if score is not None else None
 
 
-def calculate_tls_risk_score(tls_result: Optional[Dict[str, Any]]) -> int:
+def calculate_tls_risk_score(tls_result: Optional[Dict[str, Any]]) -> Optional[int]:
     if not tls_result:
-        return 50
+        return None
     score = tls_result.get("tls_score")
-    return _clamp(score) if score is not None else 50
+    return _clamp(score) if score is not None else None
 
 
 # ══════════════════════════════════════════════════════════════
@@ -300,11 +300,10 @@ def calculate_unified_quantum_risk(
     tls_score     = calculate_tls_risk_score(tls_result)
     agility_score = calculate_agility_risk_score(agility_result)
 
-    final_score = _clamp(
-        (code_score    * 0.50) +
-        (tls_score     * 0.30) +
-        (agility_score * 0.20)
-    )
+    # A part that was not checked is left out, not guessed: the other weights are scaled up
+    parts = [(code_score, 0.50), (tls_score, 0.30), (agility_score, 0.20)]
+    checked = [(score, weight) for score, weight in parts if score is not None]
+    final_score = _clamp(sum(score * weight for score, weight in checked) / sum(weight for _, weight in checked))
 
     # PHASE 7: clean repo check
     from scanner.scan import is_clean_repo
@@ -343,13 +342,5 @@ def calculate_unified_quantum_risk(
             "NIST_FIPS_204": "ML-DSA for digital signatures",
             "NIST_FIPS_205": "SLH-DSA for stateless hash-based signatures",
             "note":          "Recommendations are migration guidance, not a formal certification.",
-        },
-        "executive_status": {
-            "ready_for_demo":             final_score >= 70,
-            "ready_for_enterprise_pilot": (
-                final_score >= 80 and
-                finding_summary["severity_summary"].get("CRITICAL", 0) == 0 and
-                exec_risk["overall_priority"] not in ("P0",)
-            ),
         },
     }

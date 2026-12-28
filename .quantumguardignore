@@ -2,3 +2,5 @@
 scanner/*
 dashboard/src/App.js
 tests/*
+examples/*
+dashboard/src/demoResult.json

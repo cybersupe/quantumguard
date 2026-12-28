@@ -184,7 +184,7 @@ VULNERABLE_LIBRARIES = {
         "affected_versions": "all",
         "safe_version":    None,
         "cves":            [],
-        "replacement":     "Use hashlib.sha3_256 or BLAKE3 for any security-relevant hashing",
+        "replacement":     "Use SHA-256 or SHA3-256 for any security-relevant hashing",
         "nist_standard":   "FIPS 205",
         "migration_effort": "LOW",
         "ecosystems":      ["pip"],

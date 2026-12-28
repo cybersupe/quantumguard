@@ -1,10 +1,14 @@
-import React, { useState, useEffect, useRef, Fragment } from "react";
+import React, { useState, useEffect, useRef, useCallback, Fragment } from "react";
 import "./App.css";
 import emailjs from "@emailjs/browser";
 import { auth, db, signInWithGoogle, canUserScan, incrementScanCount, getUserPlan } from "./firebase";
 import { onAuthStateChanged, signOut } from "firebase/auth";
 import { collection, addDoc, getDocs, query, where, orderBy } from "firebase/firestore";
 import { AuthProvider, useAuth } from "./AuthContext";
+import MyTrends from "./MyTrends";
+import DEMO_RESULT from "./demoResult.json";
+import { CONTROL_NOTE, countFamilies, posture, reviewControls, toCsv } from "./assessment";
+import { pageFromPath, pathForPage, titleForPage } from "./routes";
 
 const API = process.env.REACT_APP_API_URL || "https://quantumguard-api.onrender.com";
 
@@ -53,67 +57,27 @@ const C = {
   blueLight:    "#0c1a3a",
   text:         "#f1f5f9",
   textMid:      "#94a3b8",
-  muted:        "#4b5563",
+  muted:        "#8b98ab",
   white:        "#ffffff",
   critical:     "#ef4444",
   high:         "#f59e0b",
   medium:       "#eab308",
 };
 
-const SCAN_STEPS = [
-  "Initializing scan engine...", "Connecting to target...", "Analyzing file structure...",
-  "Running vulnerability checks...", "Calculating risk score...", "Generating threat report...",
-];
+// The API answers once, when the scan is finished, so there is no progress to report until then.
+const SCAN_STAGES = ["Download the code", "Search each file for known cryptography", "Score and explain the findings", "Delete the code"];
 
-const SCAN_LOG_PHASES = [
-  { step: "Initializing scan engine...", logs: [
-    { type: "info",    text: "QuantumGuard engine v3.0 starting up" },
-    { type: "info",    text: "Loading NIST FIPS 203/204/205 signature database" },
-    { type: "success", text: "Vulnerability pattern library loaded — 58 patterns active" },
-    { type: "info",    text: "Initializing AST parser for multi-language support" },
-  ]},
-  { step: "Connecting to target...", logs: [
-    { type: "info",    text: "Resolving repository URL..." },
-    { type: "info",    text: "Authenticating with GitHub API" },
-    { type: "success", text: "Repository access confirmed" },
-    { type: "info",    text: "Cloning into temporary workspace..." },
-    { type: "success", text: "Clone complete — ready to scan" },
-  ]},
-  { step: "Analyzing file structure...", logs: [
-    { type: "info",    text: "Walking directory tree..." },
-    { type: "info",    text: "Detected languages: Python, JavaScript, Java" },
-    { type: "info",    text: "Indexing 47 source files across 12 directories" },
-    { type: "warn",    text: "Skipping node_modules/ (excluded by default)" },
-    { type: "success", text: "File index complete — 47 files queued for analysis" },
-  ]},
-  { step: "Running vulnerability checks...", logs: [
-    { type: "info",    text: "Scanning auth/ ..." },
-    { type: "critical",text: "CRITICAL  RSA-2048 detected → auth/keypair.js:14" },
-    { type: "info",    text: "Scanning crypto/ ..." },
-    { type: "critical",text: "CRITICAL  ECC P-256 detected → crypto/sign.py:7" },
-    { type: "info",    text: "Scanning tls/ ..." },
-    { type: "warn",    text: "HIGH      DH-2048 key exchange → tls/handshake.java:33" },
-    { type: "info",    text: "Scanning utils/ ..." },
-    { type: "warn",    text: "MEDIUM    MD5 hash usage → utils/checksum.js:19" },
-    { type: "info",    text: "Scanning remaining 43 files..." },
-    { type: "success", text: "Vulnerability sweep complete — 4 findings" },
-  ]},
-  { step: "Calculating risk score...", logs: [
-    { type: "info",    text: "Applying NIST SP 800-53 control mapping" },
-    { type: "info",    text: "Weighting: CRITICAL ×3.0 · HIGH ×2.0 · MEDIUM ×1.0" },
-    { type: "info",    text: "Computing penalty function..." },
-    { type: "warn",    text: "Score penalty: 2 critical findings (-34 pts)" },
-    { type: "success", text: "Quantum Readiness Score calculated: 42 / 100" },
-  ]},
-  { step: "Generating threat report...", logs: [
-    { type: "info",    text: "Building NIST control compliance matrix" },
-    { type: "info",    text: "Generating CRYSTALS-Kyber migration guidance" },
-    { type: "info",    text: "Compiling PDF-ready report structure" },
-    { type: "success", text: "Score explanation generated — 5 lines" },
-    { type: "success", text: "Scan summary ready — all modules complete" },
-    { type: "success", text: "✓ Scan complete in 8.3s" },
-  ]},
-];
+// Asks the API instead of always claiming to be online.
+function ServiceStatus() {
+  const [state, setState] = useState("checking");
+  useEffect(() => {
+    let current = true;
+    fetch(`${API}/health`).then(res => current && setState(res.ok ? "ok" : "down")).catch(() => current && setState("down"));
+    return () => { current = false; };
+  }, []);
+  const [label, color] = { checking:["Checking the scan service", C.textMid], ok:["Scan service is online", C.green], down:["Scan service is not answering", C.amber] }[state];
+  return <div role="status" style={{ padding:"10px 16px", margin:"0 12px 12px", borderRadius:8, border:`1px solid ${C.sidebarBorder}`, fontSize:12, color }}>{label}</div>;
+}
 
 // ── Sidebar ──────────────────────────────────────────────────
 function Sidebar({ active, setActive, user, plan, onLogin, onLogout, onUpgrade, onManageBilling, open, onClose }) {
@@ -127,7 +91,7 @@ function Sidebar({ active, setActive, user, plan, onLogin, onLogout, onUpgrade, 
     { id: "history",   icon: "🗂", label: "Scan History" },
     { id: "org",       icon: "🏢", label: "Organization" },
     { id: "migration", icon: "🔄", label: "Migration" },
-    { id: "dashboard", icon: "📊", label: "Analytics" },
+    { id: "dashboard", icon: "📊", label: "Your trends" },
     { id: "docs",      icon: "📖", label: "Docs" },
     { id: "team",      icon: "👥", label: "Our Team" },
     { id: "billing",   icon: "💳", label: "Billing" },
@@ -152,7 +116,8 @@ function Sidebar({ active, setActive, user, plan, onLogin, onLogout, onUpgrade, 
         </div>
         <nav style={{ flex: 1, padding: "12px" }}>
           {navItems.map(item => (
-            <div key={item.id} onClick={() => { setActive(item.id); onClose(); }} style={{
+            <a key={item.id} href={pathForPage(item.id)} aria-current={active === item.id ? "page" : undefined}
+              onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); setActive(item.id); onClose(); }} style={{ textDecoration: "none",
               display: "flex", alignItems: "center", gap: 10, padding: "10px 12px",
               borderRadius: 8, marginBottom: 2, cursor: "pointer",
               background: active === item.id ? "linear-gradient(90deg,rgba(34,197,94,0.15),rgba(34,197,94,0.05))" : "transparent",
@@ -164,16 +129,10 @@ function Sidebar({ active, setActive, user, plan, onLogin, onLogout, onUpgrade, 
               <span style={{ fontSize: 15 }}>{item.icon}</span>
               <span style={{ fontSize: 13 }}>{item.label}</span>
               {active === item.id && <div style={{ marginLeft: "auto", width: 6, height: 6, borderRadius: "50%", background: C.green, boxShadow: `0 0 6px ${C.green}` }} />}
-            </div>
+            </a>
           ))}
         </nav>
-        <div style={{ padding: "10px 16px", margin: "0 12px 12px", borderRadius: 8, background: "rgba(34,197,94,0.06)", border: "1px solid rgba(34,197,94,0.2)" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <div style={{ width: 7, height: 7, borderRadius: "50%", background: C.green, boxShadow: `0 0 6px ${C.green}` }} />
-            <span style={{ fontSize: 11, color: C.green, fontWeight: 600 }}>API Online</span>
-          </div>
-          <div style={{ fontSize: 9, color: C.muted, marginTop: 2 }}>quantumguard-api.onrender.com</div>
-        </div>
+        <ServiceStatus />
         <div style={{ padding: "14px 16px", borderTop: `1px solid ${C.sidebarBorder}` }}>
           {displayUser ? (
             <div>
@@ -212,13 +171,13 @@ function Sidebar({ active, setActive, user, plan, onLogin, onLogout, onUpgrade, 
 }
 
 // ── TopBar ────────────────────────────────────────────────────
-function TopBar({ title, user, onLogin, onLogout, onHamburger }) {
+function TopBar({ title, heading = true, user, onLogin, onLogout, onHamburger }) {
   return (
     <div style={{ height: 56, background: C.topbar, borderBottom: `1px solid ${C.sidebarBorder}`, display: "flex", alignItems: "center", padding: "0 20px", gap: 12, boxShadow: "0 1px 12px rgba(0,0,0,0.3)" }}>
       <button onClick={onHamburger} style={{ background: "transparent", border: "none", color: C.muted, cursor: "pointer", fontSize: 20, padding: "0 4px" }} className="hamburger-top">☰</button>
       <span style={{ color: C.muted, fontSize: 13 }}>QuantumGuard</span>
       <span style={{ color: C.green, fontSize: 13 }}>›</span>
-      <span style={{ color: C.text, fontSize: 14, fontWeight: 600 }}>{title}</span>
+      {heading ? <h1 style={{ margin:0, color: C.text, fontSize: 14, fontWeight: 600 }}>{title}</h1> : <span style={{ margin:0, color: C.text, fontSize: 14, fontWeight: 600 }}>{title}</span>}
       <div className="topbar-right" style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 12 }}>
         {user ? (
           <button onClick={onLogout} style={{ background: "transparent", border: `1px solid ${C.sidebarBorder}`, borderRadius: 8, padding: "4px 12px", cursor: "pointer", color: C.muted, fontSize: 11 }}>{user.displayName?.split(" ")[0]} · Sign Out</button>
@@ -426,126 +385,56 @@ function GroupedFindingsPanel({ groups }) {
 // ══════════════════════════════════════════════════════════════
 // NIST REPORT PAGE — unchanged
 // ══════════════════════════════════════════════════════════════
-const NIST_FINDINGS = [
-  { file:"tests/TestVulnerable.java", line:9,  code:'KeyPairGenerator rsaGen = KeyPairGenerator.getInstance("RSA");', vulnerability:"RSA",  severity:"CRITICAL", replacement:"CRYSTALS-Kyber" },
-  { file:"tests/TestVulnerable.java", line:13, code:'KeyPairGenerator ecGen = KeyPairGenerator.getInstance("EC");',   vulnerability:"ECC",  severity:"CRITICAL", replacement:"CRYSTALS-Dilithium" },
-  { file:"tests/TestVulnerable.java", line:16, code:'KeyPairGenerator dhGen = KeyPairGenerator.getInstance("DH");',   vulnerability:"DH",   severity:"HIGH",     replacement:"CRYSTALS-Kyber" },
-  { file:"tests/TestVulnerable.java", line:19, code:'MessageDigest md5 = MessageDigest.getInstance("MD5");',          vulnerability:"MD5",  severity:"MEDIUM",   replacement:"SHA-3 or SPHINCS+" },
-  { file:"tests/TestVulnerable.java", line:22, code:'MessageDigest sha1 = MessageDigest.getInstance("SHA-1");',       vulnerability:"SHA1", severity:"MEDIUM",   replacement:"SHA-3 or SPHINCS+" },
-  { file:"tests/test_vulnerable.js",  line:2,  code:"const NodeRSA = require('node-rsa');",                           vulnerability:"RSA",  severity:"CRITICAL", replacement:"CRYSTALS-Kyber" },
-  { file:"tests/test_vulnerable.js",  line:3,  code:"const elliptic = require('elliptic');",                          vulnerability:"ECC",  severity:"CRITICAL", replacement:"CRYSTALS-Dilithium" },
-  { file:"tests/test_vulnerable.js",  line:6,  code:"const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {", vulnerability:"RSA", severity:"CRITICAL", replacement:"CRYSTALS-Kyber" },
-  { file:"tests/test_vulnerable.js",  line:11, code:"const ec = new elliptic.ec('secp256k1');",                       vulnerability:"ECC",  severity:"CRITICAL", replacement:"CRYSTALS-Dilithium" },
-  { file:"tests/test_vulnerable.js",  line:15, code:"const dh = crypto.createDiffieHellman(2048);",                  vulnerability:"DH",   severity:"HIGH",     replacement:"CRYSTALS-Kyber" },
-  { file:"tests/test_vulnerable.js",  line:19, code:"const md5Hash = crypto.createHash('md5').update('password').digest('hex');", vulnerability:"MD5", severity:"MEDIUM", replacement:"SHA-3 or SPHINCS+" },
-  { file:"tests/test_vulnerable.js",  line:22, code:"const sha1Hash = crypto.createHash('sha1').update('data').digest('hex');",   vulnerability:"SHA1",severity:"MEDIUM", replacement:"SHA-3 or SPHINCS+" },
-  { file:"tests/test_vulnerable.py",  line:1,  code:"from Crypto.PublicKey import RSA",                               vulnerability:"RSA",  severity:"CRITICAL", replacement:"CRYSTALS-Kyber" },
-  { file:"tests/test_vulnerable.py",  line:2,  code:"from Crypto.Cipher import PKCS1_OAEP",                           vulnerability:"RSA",  severity:"CRITICAL", replacement:"CRYSTALS-Kyber" },
-  { file:"tests/test_vulnerable.py",  line:7,  code:"key = RSA.generate(2048)",                                       vulnerability:"RSA",  severity:"CRITICAL", replacement:"CRYSTALS-Kyber" },
-  { file:"tests/test_vulnerable.py",  line:12, code:"md5_hash = hashlib.md5(data).hexdigest()",                       vulnerability:"MD5",  severity:"MEDIUM",   replacement:"SHA-3 or SPHINCS+" },
-  { file:"tests/test_vulnerable.py",  line:15, code:"sha1_hash = hashlib.sha1(data).hexdigest()",                     vulnerability:"SHA1", severity:"MEDIUM",   replacement:"SHA-3 or SPHINCS+" },
-  { file:"tests/test_vulnerable.py",  line:18, code:"from Crypto.PublicKey import ECC",                               vulnerability:"ECC",  severity:"CRITICAL", replacement:"CRYSTALS-Dilithium" },
-  { file:"tests/test_vulnerable.py",  line:19, code:"ecc_key = ECC.generate(curve='P-256')",                         vulnerability:"ECC",  severity:"CRITICAL", replacement:"CRYSTALS-Dilithium" },
-];
-
-const NIST_CONTROLS = [
-  { id:"SC-12", name:"Cryptographic Key Establishment & Management", family:"System & Comms Protection", vulns:["RSA","ECC","DH"],       status:"FAIL" },
-  { id:"SC-13", name:"Cryptographic Protection",                     family:"System & Comms Protection", vulns:["RSA","ECC","DH","DSA"], status:"FAIL" },
-  { id:"IA-7",  name:"Cryptographic Module Authentication",          family:"Identification & Auth",      vulns:["MD5","SHA1"],           status:"WARN" },
-  { id:"SC-28", name:"Protection of Information at Rest",            family:"System & Comms Protection", vulns:["RSA","ECC"],            status:"FAIL" },
-  { id:"SC-8",  name:"Transmission Confidentiality & Integrity",    family:"System & Comms Protection", vulns:["DH","RSA"],             status:"WARN" },
-  { id:"SI-7",  name:"Software & Information Integrity",            family:"System & Info Integrity",   vulns:["MD5","SHA1"],           status:"WARN" },
-  { id:"CM-7",  name:"Least Functionality",                         family:"Configuration Management",  vulns:[],                      status:"PASS" },
-  { id:"AC-17", name:"Remote Access",                               family:"Access Control",             vulns:[],                      status:"PASS" },
-];
+const FINDING_COLUMNS = ["Severity","Confidence","Algorithm","File","Line","Code","Replacement","Priority","Context"];
+const findingRow = (f) => [f.severity, f.confidence, f.vulnerability, f.file, f.line, f.code, f.replacement, f.priority, f.usage_context];
+const NIST_FINDINGS = DEMO_RESULT.findings;
+const NIST_CONTROLS = reviewControls(NIST_FINDINGS);
 
 const VULN_INFO = {
-  RSA:  { desc:"RSA is vulnerable to Shor's algorithm. A quantum computer can factor large integers and break RSA encryption entirely.", nist:"FIPS 203 — CRYSTALS-Kyber (ML-KEM)" },
-  ECC:  { desc:"Elliptic Curve Cryptography is broken by quantum Shor's algorithm — the EC discrete log becomes trivially solvable.", nist:"FIPS 204 — CRYSTALS-Dilithium (ML-DSA)" },
-  DH:   { desc:"Diffie-Hellman key exchange relies on discrete log hardness, which quantum computers solve efficiently.", nist:"FIPS 203 — CRYSTALS-Kyber (ML-KEM)" },
-  DSA:  { desc:"Digital Signature Algorithm based on discrete log — broken by quantum Shor's algorithm.", nist:"FIPS 204 — CRYSTALS-Dilithium (ML-DSA)" },
-  MD5:  { desc:"MD5 produces a 128-bit hash, insufficient for quantum security. Grover's algorithm halves effective bit security.", nist:"FIPS 205 — SHA-3 or SPHINCS+" },
-  SHA1: { desc:"SHA-1 has known collisions and 160-bit output — completely insufficient for post-quantum requirements.", nist:"FIPS 205 — SHA-3 or SPHINCS+" },
+  RSA:  { desc:"RSA is vulnerable to Shor's algorithm. A quantum computer can factor large integers and break RSA encryption entirely.", nist:"FIPS 203 (ML-KEM)" },
+  ECC:  { desc:"Elliptic Curve Cryptography is broken by quantum Shor's algorithm — the EC discrete log becomes trivially solvable.", nist:"FIPS 204 (ML-DSA)" },
+  DH:   { desc:"Diffie-Hellman key exchange relies on discrete log hardness, which quantum computers solve efficiently.", nist:"FIPS 203 (ML-KEM)" },
+  DSA:  { desc:"Digital Signature Algorithm based on discrete log — broken by quantum Shor's algorithm.", nist:"FIPS 204 (ML-DSA)" },
+  MD5:  { desc:"MD5 collisions can be made in seconds on an ordinary computer. This is a weakness today, not a quantum one.", nist:"SHA-256 (FIPS 180-4) or SHA3-256 (FIPS 202)" },
+  SHA1: { desc:"SHA-1 collisions have been shown in practice. This is a weakness today, not a quantum one.", nist:"SHA-256 (FIPS 180-4) or SHA3-256 (FIPS 202)" },
 };
 
 const SEV_COLOR = { CRITICAL:"#ef4444", HIGH:"#f59e0b", MEDIUM:"#eab308" };
 const SEV_BG    = { CRITICAL:"rgba(239,68,68,0.15)", HIGH:"rgba(245,158,11,0.15)", MEDIUM:"rgba(234,179,8,0.15)" };
 
-// ── Pre-loaded demo scan of a WebGoat-style vulnerable Java app ──────────────
-const DEMO_RESULT = {
-  _isDemo: true,
-  quantum_readiness_score: 28,
-  total_findings: 14,
-  clean_repo: false,
-  warning: null,
-  scan_summary: {
-    files_scanned: 47,
-    files_with_issues: 9,
-    scan_time: "8.3",
-    overall_confidence: "HIGH",
-    languages_detected: ["Java","JavaScript","XML","Properties"],
-    context_breakdown: { key_generation:2, encryption:3, hashing:4, signing:3, tls_config:2 },
-    library_findings_suppressed: 0,
-    confidence_note: "Demo scan — based on OWASP WebGoat public repository.",
-  },
-  score_explanation: [
-    "🔴 -40: 5 CRITICAL findings — RSA key generation, ECDH key exchange, RSA signing present",
-    "🟡 -20: 4 HIGH findings — MD5 hashing, AES-ECB mode, DHE cipher suites",
-    "🟠 -12: 5 MEDIUM findings — SHA-1 config, DSA signing, md5 npm dependency",
-    "🟢 +0: Crypto agility score low — hardcoded algorithm strings detected throughout",
-  ],
-  grouped_findings: [],
-  findings: [
-    { file:"src/main/java/org/owasp/webgoat/crypto/CryptoUtil.java",  line:23,  vulnerability:"RSA",         severity:"CRITICAL", code:'KeyPairGenerator.getInstance("RSA", 2048)',           replacement:"ML-KEM (CRYSTALS-Kyber / FIPS 203)",         confidence:"HIGH",   confidence_score:0.97, priority:"P1", usage_context:"key_generation",       business_impact:"HIGH",   exploitability:"Requires quantum computer" },
-    { file:"src/main/java/org/owasp/webgoat/crypto/CryptoUtil.java",  line:41,  vulnerability:"RSA",         severity:"CRITICAL", code:'Cipher.getInstance("RSA/ECB/PKCS1Padding")',         replacement:"ML-KEM (CRYSTALS-Kyber / FIPS 203)",         confidence:"HIGH",   confidence_score:0.95, priority:"P1", usage_context:"encryption",           business_impact:"HIGH",   exploitability:"Requires quantum computer" },
-    { file:"src/main/java/org/owasp/webgoat/ssl/SSLUtil.java",        line:67,  vulnerability:"ECC",         severity:"CRITICAL", code:'KeyAgreement.getInstance("ECDH")',                    replacement:"ML-KEM (CRYSTALS-Kyber / FIPS 203)",         confidence:"HIGH",   confidence_score:0.92, priority:"P1", usage_context:"key_exchange",         business_impact:"HIGH",   exploitability:"Requires quantum computer" },
-    { file:"src/main/java/org/owasp/webgoat/auth/JWTUtil.java",       line:18,  vulnerability:"ECC",         severity:"CRITICAL", code:"new ECDSAVerifier(ecKey)",                           replacement:"ML-DSA (CRYSTALS-Dilithium / FIPS 204)",     confidence:"HIGH",   confidence_score:0.94, priority:"P1", usage_context:"signature_verification",business_impact:"HIGH",   exploitability:"Requires quantum computer" },
-    { file:"src/main/java/org/owasp/webgoat/auth/AuthService.java",   line:102, vulnerability:"RSA",         severity:"CRITICAL", code:"new RSASSASigner(privateKey)",                       replacement:"ML-DSA (CRYSTALS-Dilithium / FIPS 204)",     confidence:"HIGH",   confidence_score:0.96, priority:"P1", usage_context:"signing",              business_impact:"HIGH",   exploitability:"Requires quantum computer" },
-    { file:"src/main/java/org/owasp/webgoat/crypto/HashUtil.java",    line:14,  vulnerability:"MD5",         severity:"HIGH",     code:'MessageDigest.getInstance("MD5")',                   replacement:"SHA-3-256 or BLAKE3",                        confidence:"HIGH",   confidence_score:0.99, priority:"P2", usage_context:"hashing",              business_impact:"MEDIUM", exploitability:"Classical + quantum risk" },
-    { file:"src/main/java/org/owasp/webgoat/crypto/HashUtil.java",    line:28,  vulnerability:"SHA1",        severity:"HIGH",     code:'MessageDigest.getInstance("SHA-1")',                 replacement:"SHA-3-256 or BLAKE3",                        confidence:"HIGH",   confidence_score:0.98, priority:"P2", usage_context:"hashing",              business_impact:"MEDIUM", exploitability:"Classical attack feasible" },
-    { file:"src/main/java/org/owasp/webgoat/crypto/CryptoUtil.java",  line:88,  vulnerability:"DH",          severity:"HIGH",     code:'KeyAgreement.getInstance("DH")',                     replacement:"ML-KEM (CRYSTALS-Kyber / FIPS 203)",         confidence:"HIGH",   confidence_score:0.91, priority:"P2", usage_context:"key_exchange",         business_impact:"HIGH",   exploitability:"Requires quantum computer" },
-    { file:"src/main/java/org/owasp/webgoat/crypto/CryptoUtil.java",  line:55,  vulnerability:"ECB_MODE",    severity:"HIGH",     code:'Cipher.getInstance("AES/ECB/PKCS5Padding")',        replacement:"AES-256-GCM or ChaCha20-Poly1305",           confidence:"HIGH",   confidence_score:0.99, priority:"P2", usage_context:"encryption",           business_impact:"HIGH",   exploitability:"Classical attack" },
-    { file:"src/main/resources/crypto.properties",                    line:3,   vulnerability:"SHA1",        severity:"MEDIUM",   code:"digest.algorithm=SHA1",                              replacement:"SHA-3-256 or BLAKE3",                        confidence:"MEDIUM", confidence_score:0.78, priority:"P3", usage_context:"config",               business_impact:"MEDIUM", exploitability:"Classical attack feasible" },
-    { file:"src/main/java/org/owasp/webgoat/ssl/TLSConfig.java",      line:31,  vulnerability:"DH",          severity:"MEDIUM",   code:'"TLS_DHE_RSA_WITH_AES_128_CBC_SHA"',                replacement:"ML-KEM (CRYSTALS-Kyber / FIPS 203)",         confidence:"MEDIUM", confidence_score:0.82, priority:"P3", usage_context:"tls_config",           business_impact:"MEDIUM", exploitability:"Quantum risk" },
-    { file:"src/main/java/org/owasp/webgoat/crypto/SignUtil.java",    line:19,  vulnerability:"DSA",         severity:"MEDIUM",   code:'KeyPairGenerator.getInstance("DSA")',                replacement:"ML-DSA (CRYSTALS-Dilithium / FIPS 204)",     confidence:"MEDIUM", confidence_score:0.86, priority:"P3", usage_context:"signing",              business_impact:"MEDIUM", exploitability:"Requires quantum computer" },
-    { file:"package.json",                                            line:44,  vulnerability:"MD5",         severity:"MEDIUM",   code:'"md5": "^2.3.0"',                                    replacement:"SHA-3-256 or BLAKE3",                        confidence:"MEDIUM", confidence_score:0.71, priority:"P3", usage_context:"dependency",           business_impact:"LOW",    exploitability:"Depends on usage" },
-    { file:"src/main/java/org/owasp/webgoat/crypto/HashUtil.java",    line:44,  vulnerability:"SHA256_SIGNED",severity:"MEDIUM",  code:'Signature.getInstance("SHA256withRSA")',             replacement:"ML-DSA (CRYSTALS-Dilithium / FIPS 204)",     confidence:"MEDIUM", confidence_score:0.83, priority:"P3", usage_context:"signature",            business_impact:"MEDIUM", exploitability:"Quantum-weakened" },
-  ],
-};
-
 const VULN_DETAILS = {
   RSA: {
     why: "RSA relies on the hardness of integer factorization. Shor's algorithm running on a cryptographically-relevant quantum computer solves this in polynomial time, breaking RSA key exchange and signatures regardless of key size.",
-    nist: "NIST FIPS 203 — ML-KEM (CRYSTALS-Kyber) for key encapsulation / NIST FIPS 204 — ML-DSA (CRYSTALS-Dilithium) for signatures",
+    nist: "NIST FIPS 203 — ML-KEM for key encapsulation / NIST FIPS 204 — ML-DSA for signatures",
     remediation: "1. Replace RSA key exchange with ML-KEM (FIPS 203) · 2. Replace RSA signatures with ML-DSA (FIPS 204) · 3. Update certificate issuance pipelines · 4. Adopt hybrid schemes (X25519+ML-KEM) during transition",
   },
   ECC: {
     why: "Elliptic-curve cryptography relies on the elliptic-curve discrete logarithm problem (ECDLP). Shor's algorithm solves ECDLP in polynomial time, breaking ECDH key exchange and ECDSA signatures.",
-    nist: "NIST FIPS 204 — ML-DSA (CRYSTALS-Dilithium) for signatures / NIST FIPS 203 — ML-KEM for key exchange",
+    nist: "NIST FIPS 204 — ML-DSA for signatures / NIST FIPS 203 — ML-KEM for key exchange",
     remediation: "1. Replace ECDH with ML-KEM (FIPS 203) · 2. Replace ECDSA with ML-DSA (FIPS 204) · 3. Use hybrid P-256+ML-KEM during transition · 4. Rotate TLS certificates to post-quantum enabled CAs",
   },
   DH: {
     why: "Diffie-Hellman key exchange relies on the discrete logarithm problem. Shor's algorithm solves DLP in polynomial time. DHE ciphersuites in TLS are vulnerable to quantum adversaries.",
-    nist: "NIST FIPS 203 — ML-KEM (CRYSTALS-Kyber) replaces DH/DHE for key encapsulation",
+    nist: "NIST FIPS 203 — ML-KEM replaces DH/DHE for key encapsulation",
     remediation: "1. Disable DHE cipher suites in TLS configuration · 2. Enable ML-KEM or X25519+ML-KEM hybrid ciphersuites · 3. Update server TLS library (OpenSSL 3.2+ or BoringSSL)",
   },
   DSA: {
     why: "DSA signatures rely on the discrete logarithm problem. Shor's algorithm breaks DSA, making historical signatures forgeable once a quantum computer is available.",
-    nist: "NIST FIPS 204 — ML-DSA (CRYSTALS-Dilithium) is the direct FIPS replacement for DSA",
+    nist: "NIST FIPS 204 — ML-DSA is the direct FIPS replacement for DSA",
     remediation: "1. Replace DSA key generation with ML-DSA key generation · 2. Re-sign all artifacts with ML-DSA keys · 3. Update verification code to accept ML-DSA signatures",
   },
   MD5: {
-    why: "MD5 produces a 128-bit hash. Grover's algorithm reduces collision-finding complexity to ~2^64 operations. MD5 is already broken classically (collisions found in seconds). Quantum makes it categorically unsafe.",
-    nist: "NIST recommends SHA-3-256 (FIPS 202) for collision resistance. BLAKE3 is an acceptable alternative for non-FIPS contexts.",
-    remediation: "1. Replace hashlib.md5() with hashlib.sha3_256() · 2. If used for HMAC, switch to HMAC-SHA3-256 · 3. If used for content addressing, migrate to BLAKE3 · 4. Never use MD5 for password hashing",
+    why: "MD5 collisions can be made in seconds on an ordinary computer, so it cannot protect signatures, certificates or integrity. This is a weakness today, not a quantum one.",
+    nist: "NIST recommends SHA-3-256 (FIPS 202) for collision resistance.",
+    remediation: "1. Replace hashlib.md5() with hashlib.sha3_256() · 2. If used for HMAC, switch to HMAC-SHA3-256 · 3. Never use MD5 for password hashing",
   },
   SHA1: {
-    why: "SHA-1 produces a 160-bit hash. Grover's algorithm reduces its effective collision resistance to 80 bits. SHA-1 is already broken classically (SHAttered attack, 2017). Quantum makes this worse.",
+    why: "SHA-1 collisions have been demonstrated in practice (SHAttered, 2017). This is a weakness today, not a quantum one.",
     nist: "NIST SP 800-131A Rev 2 deprecated SHA-1 for most uses. NIST FIPS 202 defines SHA-3-256 as replacement.",
     remediation: "1. Replace hashlib.sha1() with hashlib.sha3_256() · 2. For HMAC: switch to HMAC-SHA-256 or HMAC-SHA3-256 · 3. For certificate fingerprints: migrate to SHA-256 · 4. For Git: SHA-256 object format available in Git 2.29+",
   },
   SHA256_SIGNED: {
-    why: "SHA-256 is quantum-weakened when used in signature schemes with RSA or DSA. Grover's algorithm reduces the preimage resistance from 2^256 to 2^128, which combined with Shor's attack on the signature scheme creates a combined vulnerability.",
+    why: "SHA-256 itself is fine. The RSA or ECDSA signature made with it is what Shor's algorithm would break.",
     nist: "NIST FIPS 204 — ML-DSA uses SHAKE-256 internally. Use SHA-3 family for hash-then-sign constructions.",
     remediation: "1. Migrate from RSA+SHA256 to ML-DSA (FIPS 204) · 2. If SHA-256 is used standalone (not with RSA), it remains acceptable for non-signature use · 3. Use SHA-3-256 for new signature constructions",
   },
@@ -567,9 +456,9 @@ const VULN_DETAILS = {
 };
 
 const STAT_CTRL = {
-  PASS: { color:C.green,   bg:"rgba(34,197,94,0.1)",  border:"rgba(34,197,94,0.3)",  dot:C.green   },
-  WARN: { color:"#f59e0b", bg:"rgba(245,158,11,0.1)", border:"rgba(245,158,11,0.3)", dot:"#f59e0b" },
-  FAIL: { color:"#ef4444", bg:"rgba(239,68,68,0.1)",  border:"rgba(239,68,68,0.3)",  dot:"#ef4444" },
+  "NO FINDINGS": { color:C.textMid,   bg:"rgba(34,197,94,0.1)",  border:"rgba(34,197,94,0.3)",  dot:C.textMid },
+  REVIEW: { color:"#f59e0b", bg:"rgba(245,158,11,0.1)", border:"rgba(245,158,11,0.3)", dot:"#f59e0b" },
+
 };
 
 function getLang(file) {
@@ -583,7 +472,7 @@ function getLang(file) {
 function NISTFindingRow({ f }) {
   const [open, setOpen] = useState(false);
   const info = VULN_INFO[f.vulnerability] || {};
-  const matchedControls = NIST_CONTROLS.filter(c => c.vulns.includes(f.vulnerability));
+  const matchedControls = NIST_CONTROLS.filter(c => c.algorithms.includes(f.vulnerability));
   const sc = SEV_COLOR[f.severity]; const sb = SEV_BG[f.severity];
   return (
     <div style={{ border:`1px solid ${open?"rgba(34,197,94,0.3)":C.panelBorder}`, borderRadius:10, marginBottom:8, overflow:"hidden", background:C.panel, transition:"border-color 0.2s" }}>
@@ -617,8 +506,8 @@ function NISTReportPage() {
   const filtered = filter==="ALL" ? NIST_FINDINGS : NIST_FINDINGS.filter(f=>f.severity===filter);
   const byFile = NIST_FINDINGS.reduce((a,f)=>{if(!a[f.file])a[f.file]=[];a[f.file].push(f);return a;},{});
   const vulnCounts = Object.entries(NIST_FINDINGS.reduce((a,f)=>{a[f.vulnerability]=(a[f.vulnerability]||0)+1;return a;},{})).sort((a,b)=>b[1]-a[1]);
-  const handleExportCSV = () => { const rows=["Severity,File,Line,Vulnerability,Code,Replacement",...NIST_FINDINGS.map(f=>`"${f.severity}","${f.file}","${f.line}","${f.vulnerability}","${f.code.replace(/"/g,"'")}","${f.replacement}"`)].join("\n"); const blob=new Blob([rows],{type:"text/csv"}); const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="nist-report.csv";a.click(); };
-  const handleExportPDF = () => { const win=window.open("","_blank"); win.document.write(`<!DOCTYPE html><html><head><title>QuantumGuard NIST Report</title><style>body{font-family:sans-serif;padding:40px}h1{color:#22c55e}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{border:1px solid #e2f0e2;padding:8px 12px;font-size:12px}th{background:#f0fdf4;font-weight:700}.CRITICAL{color:#ef4444;font-weight:700}.HIGH{color:#f59e0b;font-weight:700}.MEDIUM{color:#eab308;font-weight:700}</style></head><body><h1>⚛ QuantumGuard NIST Report</h1><table><thead><tr><th>Severity</th><th>File</th><th>Line</th><th>Vuln</th><th>Code</th><th>Fix</th></tr></thead><tbody>${NIST_FINDINGS.map(f=>`<tr><td class="${esc(f.severity)}">${esc(f.severity)}</td><td>${esc(f.file)}</td><td>${esc(String(f.line))}</td><td>${esc(f.vulnerability)}</td><td><code>${esc(f.code||"")}</code></td><td>${esc(f.replacement)}</td></tr>`).join("")}</tbody></table></body></html>`); win.document.close(); win.print(); };
+  const handleExportCSV = () => { const blob=new Blob([toCsv(FINDING_COLUMNS, NIST_FINDINGS.map(findingRow))],{type:"text/csv"}); const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="nist-report.csv";a.click(); };
+  const handleExportPDF = () => { const win=window.open("","_blank"); win.document.write(`<!DOCTYPE html><html><head><title>QuantumGuard NIST Report</title><style>body{font-family:sans-serif;padding:40px}h1{color:#22c55e}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{border:1px solid #e2f0e2;padding:8px 12px;font-size:12px}th{background:#f0fdf4;font-weight:700}.CRITICAL{color:#ef4444;font-weight:700}.HIGH{color:#f59e0b;font-weight:700}.MEDIUM{color:#eab308;font-weight:700}</style></head><body><h1>QuantumGuard sample report</h1><p>Real scanner output for a sample application written by QuantumGuard. Not a customer.</p><table><thead><tr><th>Severity</th><th>File</th><th>Line</th><th>Vuln</th><th>Code</th><th>Fix</th></tr></thead><tbody>${NIST_FINDINGS.map(f=>`<tr><td class="${esc(f.severity)}">${esc(f.severity)}</td><td>${esc(f.file)}</td><td>${esc(String(f.line))}</td><td>${esc(f.vulnerability)}</td><td><code>${esc(f.code||"")}</code></td><td>${esc(f.replacement)}</td></tr>`).join("")}</tbody></table></body></html>`); win.document.close(); win.print(); };
   return (
     <div style={{ padding:20 }}>
       <div style={{ background:"rgba(59,130,246,0.08)", border:"1px solid rgba(59,130,246,0.25)", borderRadius:10, padding:"10px 16px", marginBottom:14, display:"flex", alignItems:"flex-start", gap:10 }}>
@@ -632,16 +521,16 @@ function NISTReportPage() {
             <h2 style={{ fontSize:20, fontWeight:800, color:C.text }}>NIST Security Report</h2>
           </div>
           <div style={{ display:"flex", gap:18, flexWrap:"wrap" }}>
-            {[["Standard","NIST SP 800-53 Rev 5"],["Scanned","Apr 21, 2026"],["Directory","tests/"],["Files","3 scanned"]].map(([k,v])=>(
+            {[["Standard","NIST SP 800-53 Rev 5"],["Target","examples/sample-app"],["Files",`${DEMO_RESULT.scan_summary.files_scanned} scanned`]].map(([k,v])=>(
               <div key={k} style={{ fontSize:11 }}><span style={{ color:C.muted }}>{k}: </span><span style={{ color:C.textMid, fontWeight:600 }}>{v}</span></div>
             ))}
           </div>
         </div>
         <div style={{ background:"rgba(239,68,68,0.1)", border:"1px solid rgba(239,68,68,0.3)", borderRadius:12, padding:"14px 20px", textAlign:"center", minWidth:140 }}>
-          <div style={{ fontSize:44, fontWeight:900, color:C.red, lineHeight:1 }}>0</div>
-          <div style={{ fontSize:10, color:C.muted, textTransform:"uppercase", letterSpacing:1, marginTop:2 }}>Quantum Score</div>
+          <div style={{ fontSize:44, fontWeight:900, color:C.red, lineHeight:1 }}>{DEMO_RESULT.quantum_readiness_score}</div>
+          <div style={{ fontSize:10, color:C.muted, textTransform:"uppercase", letterSpacing:1, marginTop:2 }}>Readiness score</div>
           <div style={{ display:"inline-flex", alignItems:"center", gap:5, background:"rgba(239,68,68,0.15)", border:"1px solid rgba(239,68,68,0.3)", color:C.red, fontSize:10, fontWeight:700, padding:"3px 10px", borderRadius:100, marginTop:8 }}>
-            <span style={{ width:5, height:5, borderRadius:"50%", background:C.red, display:"inline-block" }} /> Classical Cryptography Detected
+            <span style={{ width:5, height:5, borderRadius:"50%", background:C.red, display:"inline-block" }} /> {posture(NIST_FINDINGS)}
           </div>
         </div>
       </div>
@@ -672,16 +561,17 @@ function NISTReportPage() {
           })}
         </div>
       </Panel>
-      <Panel title="NIST SP 800-53 Control Mapping" accent>
+      <Panel title="Related NIST SP 800-53 controls" accent>
+        <p style={{ fontSize:12, color:C.textMid, marginBottom:12 }}>{CONTROL_NOTE}</p>
         <div style={{ overflowX:"auto" }}>
           <table style={{ width:"100%", borderCollapse:"collapse", fontSize:12 }}>
-            <thead><tr style={{ background:"rgba(34,197,94,0.06)" }}>{["Control ID","Control Name","Family","Affected Algorithms","Status"].map(h=><th key={h} style={{ padding:"9px 14px", textAlign:"left", fontSize:10, textTransform:"uppercase", letterSpacing:1, color:C.muted, fontWeight:700, borderBottom:`1px solid ${C.panelBorder}` }}>{h}</th>)}</tr></thead>
+            <thead><tr style={{ background:"rgba(34,197,94,0.06)" }}>{["Control ID","Control Name","Findings","Algorithms","Status"].map(h=><th key={h} style={{ padding:"9px 14px", textAlign:"left", fontSize:10, textTransform:"uppercase", letterSpacing:1, color:C.muted, fontWeight:700, borderBottom:`1px solid ${C.panelBorder}` }}>{h}</th>)}</tr></thead>
             <tbody>{NIST_CONTROLS.map((ctrl,i)=>{ const sc=STAT_CTRL[ctrl.status]; return (
               <tr key={ctrl.id} style={{ background:i%2===0?C.panel:"rgba(255,255,255,0.02)" }} onMouseEnter={e=>e.currentTarget.style.background="rgba(34,197,94,0.05)"} onMouseLeave={e=>e.currentTarget.style.background=i%2===0?C.panel:"rgba(255,255,255,0.02)"}>
                 <td style={{ padding:"10px 14px", borderBottom:`1px solid ${C.panelBorder}`, fontFamily:"monospace", fontSize:12, color:C.green, fontWeight:700 }}>{ctrl.id}</td>
                 <td style={{ padding:"10px 14px", borderBottom:`1px solid ${C.panelBorder}`, color:C.textMid }}>{ctrl.name}</td>
-                <td style={{ padding:"10px 14px", borderBottom:`1px solid ${C.panelBorder}`, color:C.muted, fontSize:11 }}>{ctrl.family}</td>
-                <td style={{ padding:"10px 14px", borderBottom:`1px solid ${C.panelBorder}` }}>{ctrl.vulns.length>0?ctrl.vulns.map(v=><span key={v} style={{ background:"rgba(34,197,94,0.1)", border:"1px solid rgba(34,197,94,0.3)", color:C.green, fontSize:10, fontWeight:700, padding:"1px 7px", borderRadius:4, marginRight:4 }}>{v}</span>):<span style={{ color:C.muted, fontSize:11 }}>—</span>}</td>
+                <td style={{ padding:"10px 14px", borderBottom:`1px solid ${C.panelBorder}`, color:C.muted, fontSize:11 }}>{ctrl.count}</td>
+                <td style={{ padding:"10px 14px", borderBottom:`1px solid ${C.panelBorder}` }}>{ctrl.algorithms.length>0?ctrl.algorithms.map(v=><span key={v} style={{ background:"rgba(34,197,94,0.1)", border:"1px solid rgba(34,197,94,0.3)", color:C.green, fontSize:10, fontWeight:700, padding:"1px 7px", borderRadius:4, marginRight:4 }}>{v}</span>):<span style={{ color:C.muted, fontSize:11 }}>—</span>}</td>
                 <td style={{ padding:"10px 14px", borderBottom:`1px solid ${C.panelBorder}` }}><span style={{ display:"inline-flex", alignItems:"center", gap:4, background:sc.bg, border:`1px solid ${sc.border}`, color:sc.color, fontSize:10, fontWeight:700, padding:"3px 10px", borderRadius:100, textTransform:"uppercase" }}><span style={{ width:5, height:5, borderRadius:"50%", background:sc.dot, display:"inline-block" }} />{ctrl.status}</span></td>
               </tr>);
             })}</tbody>
@@ -704,7 +594,7 @@ function NISTReportPage() {
         {filtered.length===0&&<div style={{ textAlign:"center", padding:24, color:C.muted }}>No findings match filter.</div>}
       </Panel>
       <div style={{ background:C.panel, border:`1px solid ${C.panelBorder}`, borderRadius:12, padding:"14px 18px", display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:12 }}>
-        <div style={{ fontSize:11, color:C.muted }}>QuantumGuard · NIST SP 800-53 Rev 5 · Report ID #QG-{new Date().getFullYear()}-{String(new Date().getMonth()+1).padStart(2,"0")}{String(new Date().getDate()).padStart(2,"0")}</div>
+        <div style={{ fontSize:11, color:C.muted }}>QuantumGuard · NIST SP 800-53 Rev 5 · Sample data</div>
         <div style={{ display:"flex", alignItems:"center", gap:6 }}><div style={{ width:7, height:7, borderRadius:"50%", background:C.green, boxShadow:`0 0 6px ${C.green}` }} /><span style={{ fontSize:11, color:C.green, fontWeight:600 }}>Mangsri QuantumGuard LLC · Montgomery, AL</span></div>
       </div>
     </div>
@@ -726,7 +616,7 @@ function TeamPage() {
       <div style={{ textAlign:"center", marginBottom:36 }}>
         <div style={{ display:"inline-block", background:"rgba(34,197,94,0.1)", color:C.green, fontSize:12, fontWeight:700, padding:"5px 16px", borderRadius:20, marginBottom:14, border:"1px solid rgba(34,197,94,0.3)" }}>⚛ THE TEAM</div>
         <h2 style={{ fontSize:32, fontWeight:900, color:C.text, marginBottom:10, letterSpacing:-0.5 }}>Built by 4 friends</h2>
-        <p style={{ fontSize:14, color:C.muted, maxWidth:480, margin:"0 auto", lineHeight:1.7 }}>A cross-disciplinary team building the world's first free quantum vulnerability scanner — free for every developer, forever.</p>
+        <p style={{ fontSize:14, color:C.muted, maxWidth:480, margin:"0 auto", lineHeight:1.7 }}>A cross-disciplinary team building an open-source scanner for quantum-vulnerable cryptography.</p>
       </div>
       <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))", gap:20, maxWidth:900, margin:"0 auto" }}>
         {members.map(m=>(
@@ -744,7 +634,7 @@ function TeamPage() {
       <div style={{ textAlign:"center", marginTop:40 }}>
         <div style={{ display:"inline-block", background:"rgba(34,197,94,0.06)", border:"1px solid rgba(34,197,94,0.2)", borderRadius:12, padding:"14px 28px" }}>
           <div style={{ fontSize:13, color:C.green, fontWeight:700, marginBottom:4 }}>⚛ Mangsri QuantumGuard LLC</div>
-          <div style={{ fontSize:12, color:C.muted }}>Montgomery, AL · Founded April 27, 2026 · EIN 42-2185776</div>
+          <div style={{ fontSize:12, color:C.muted }}>Montgomery, AL · Founded April 27, 2026</div>
         </div>
       </div>
     </div>
@@ -768,7 +658,7 @@ function UpgradeModal({ onClose, onUpgrade, loading }) {
           </p>
           <div style={{ background:"rgba(34,197,94,0.06)", border:`1px solid ${C.greenMid}`, borderRadius:10, padding:"16px 20px", marginBottom:20 }}>
             <div style={{ fontSize:13, fontWeight:700, color:C.text, marginBottom:10 }}>Pro Plan</div>
-            {["Unlimited scans","AI-powered fix suggestions","Team members (5 seats)","API access","Priority support","Migration tracker"].map((f,i)=>(
+            {["Unlimited scans","Fix guides","Team members (5 seats)","API access","Priority support","Migration tracker"].map((f,i)=>(
               <div key={i} style={{ display:"flex", gap:8, marginBottom:6, alignItems:"center" }}>
                 <span style={{ color:C.green, fontWeight:700, fontSize:13 }}>✓</span>
                 <span style={{ fontSize:12, color:C.textMid }}>{f}</span>
@@ -796,8 +686,6 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
   const [showToken, setShowToken] = useState(false);
   const [file, setFile] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [stepIndex, setStepIndex] = useState(0);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [filter, setFilter] = useState("ALL");
@@ -821,55 +709,21 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
   const [expandedFindings, setExpandedFindings] = useState({});
   const [showUpgrade, setShowUpgrade] = useState(false);
   const [upgradeLoading, setUpgradeLoading] = useState(false);
-  const intervalRef = useRef(null);
-  const logTimers = useRef([]);
-  const logEndRef = useRef(null);
   const resultsRef = useRef(null);
-  const [scanLogs, setScanLogs] = useState([]);
   const retryAttemptsRef = useRef(0);
   const abortControllerRef = useRef(null);
   const [retryCountdown, setRetryCountdown] = useState(0);
-  const [filesScanned, setFilesScanned] = useState(0);
-  const [issuesFound, setIssuesFound] = useState(0);
   const [elapsedMs, setElapsedMs] = useState(0);
   const elapsedRef = useRef(null);
   const startTimeRef = useRef(null);
 
-  const pushLog = (entry) => {
-    setScanLogs(prev => [...prev, { ...entry, id: Date.now() + Math.random() }]);
-    setTimeout(() => logEndRef.current?.scrollIntoView({ behavior: "smooth" }), 40);
-  };
-
   const startProgress = () => {
-    setProgress(0); setStepIndex(0); setScanLogs([]); setFilesScanned(0); setIssuesFound(0); setElapsedMs(0);
+    setElapsedMs(0);
     startTimeRef.current = Date.now();
-    let p = 0;
-    elapsedRef.current = setInterval(() => setElapsedMs(Date.now() - startTimeRef.current), 100);
-    intervalRef.current = setInterval(() => {
-      p += Math.random() * 8 + 2; if (p > 92) p = 92;
-      setProgress(Math.round(p));
-      setStepIndex(Math.min(SCAN_STEPS.length - 1, Math.floor(p / (100 / SCAN_STEPS.length))));
-    }, 400);
-    let delay = 0;
-    SCAN_LOG_PHASES.forEach(phase => {
-      phase.logs.forEach(log => {
-        delay += 200 + Math.random() * 300;
-        const t = setTimeout(() => {
-          pushLog(log);
-          if (log.type === "info" && log.text.includes("Scanning")) setFilesScanned(prev => prev + Math.floor(Math.random() * 6 + 1));
-          if (log.type === "critical" || (log.type === "warn" && log.text.includes("detected"))) setIssuesFound(prev => prev + 1);
-        }, delay);
-        logTimers.current.push(t);
-      });
-      delay += 400;
-    });
+    elapsedRef.current = setInterval(() => setElapsedMs(Date.now() - startTimeRef.current), 500);
   };
-
-  const stopProgress = () => {
-    clearInterval(intervalRef.current); clearInterval(elapsedRef.current);
-    logTimers.current.forEach(clearTimeout); logTimers.current = [];
-    setProgress(100); setStepIndex(SCAN_STEPS.length - 1);
-  };
+  const stopProgress = () => clearInterval(elapsedRef.current);
+  useEffect(() => () => clearInterval(elapsedRef.current), []);
 
   const handleDemo = () => {
     setError(null); setResult(null); setChecklist({}); setSaved(false);
@@ -946,10 +800,6 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
           retryAttemptsRef.current++;
           const attempt = retryAttemptsRef.current;
           const waitSec = attempt === 1 ? 6 : 10;
-          setScanLogs(prev => [...prev, {
-            id: Date.now(), type: "warn",
-            text: `Service warming up — retrying in ${waitSec}s (attempt ${attempt}/2)...`
-          }]);
           // Live per-second countdown so the user knows something is happening
           setRetryCountdown(waitSec);
           for (let s = waitSec - 1; s >= 0; s--) {
@@ -958,7 +808,6 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
             setRetryCountdown(s);
           }
           setRetryCountdown(0);
-          setScanLogs(prev => [...prev, { id: Date.now()+1, type: "info", text: "Retrying scan now..." }]);
           return doFetch();
         }
         retryAttemptsRef.current = 0;
@@ -1016,7 +865,7 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
   const handleNIST = () => {
     if (!result) return;
     const score = result.quantum_readiness_score;
-    const status = score>=70?"COMPLIANT":score>=40?"PARTIALLY COMPLIANT":"NON-COMPLIANT";
+    const status = posture(result.findings);
     const scoreColor = score>=70?"#22c55e":score>=40?"#f59e0b":"#ef4444";
     const critical=result.findings.filter(f=>f.severity==="CRITICAL").length;
     const high=result.findings.filter(f=>f.severity==="HIGH").length;
@@ -1025,18 +874,18 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
     const sevColor=(s)=>s==="CRITICAL"?"#ef4444":s==="HIGH"?"#f59e0b":"#eab308";
     const sevBg=(s)=>s==="CRITICAL"?"#fee2e2":s==="HIGH"?"#fef3c7":"#fef9c3";
     const grp=result.findings.reduce((a,f)=>{if(!a[f.file])a[f.file]=[];a[f.file].push(f);return a;},{});
-    const nistControls=[{id:"SC-12",name:"Cryptographic Key Establishment & Management",status:critical>0?"FAIL":"PASS"},{id:"SC-13",name:"Cryptographic Protection",status:critical>0?"FAIL":"PASS"},{id:"IA-7",name:"Cryptographic Module Authentication",status:medium>0?"WARN":"PASS"},{id:"SC-28",name:"Protection of Information at Rest",status:critical>0?"FAIL":"PASS"},{id:"SC-8",name:"Transmission Confidentiality & Integrity",status:high>0?"WARN":"PASS"},{id:"SI-7",name:"Software & Information Integrity",status:medium>0?"WARN":"PASS"},{id:"CM-7",name:"Least Functionality",status:"PASS"},{id:"AC-17",name:"Remote Access",status:"PASS"}];
-    const csvData=["Severity,File,Line,Vulnerability,Code,Replacement",...result.findings.map(f=>[f.severity,f.file,f.line,f.vulnerability,'"'+(f.code||"").replace(/"/g,"'").replace(/[\r\n]+/g," ")+'"',f.replacement].join(","))].join("\n");
+    const nistControls=reviewControls(result.findings);
+    const csvData=toCsv(FINDING_COLUMNS, result.findings.map(findingRow));
     const csvHref="data:text/csv;charset=utf-8,"+encodeURIComponent(csvData);
     const target=file?file.name:(input||"scan");
     const win=window.open("","_blank");
-    win.document.write(`<!DOCTYPE html><html><head><title>QuantumGuard NIST Report</title><style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:"Segoe UI",sans-serif;background:#f8faf8;color:#1a1a1a;font-size:13px}@media print{.no-print{display:none!important}body{background:#fff}}.wrap{max-width:1100px;margin:0 auto;padding:32px 24px 60px}.header{display:flex;justify-content:space-between;align-items:flex-start;padding-bottom:24px;border-bottom:3px solid #22c55e;margin-bottom:28px;flex-wrap:wrap;gap:16px}.logo-row{display:flex;align-items:center;gap:10px;margin-bottom:8px}.logo-icon{width:38px;height:38px;background:#22c55e;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px;color:#fff}.logo-name{font-size:22px;font-weight:900}.logo-name span{color:#22c55e}.score-box{background:#fff;border:2px solid #86efac;border-radius:14px;padding:18px 24px;text-align:center;min-width:150px}.score-num{font-size:48px;font-weight:900;line-height:1;color:${scoreColor}}.score-label{font-size:10px;color:#9ca3af;text-transform:uppercase;letter-spacing:1px;margin-top:2px}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:24px}.stat{background:#fff;border:1px solid #e2f0e2;border-radius:12px;padding:16px 18px}.stat-val{font-size:32px;font-weight:900;line-height:1;margin-bottom:4px}.stat-key{font-size:11px;color:#6b7280}table{width:100%;border-collapse:collapse;font-size:12px}th{background:#f0fdf4;padding:9px 14px;text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:1px;color:#6b7280;font-weight:700;border-bottom:2px solid #d1fae5}td{padding:9px 14px;border-bottom:1px solid #f0f4f0;vertical-align:top;color:#374151}.sev{font-size:10px;font-weight:700;padding:2px 8px;border-radius:4px;display:inline-block}code{font-family:monospace;font-size:11px;background:#f0f7f0;padding:2px 6px;border-radius:4px;color:#15803d;word-break:break-all;display:inline-block;max-width:340px}.fix{color:#2563eb;font-size:11px;font-weight:600}.file-wrap{border:1px solid #e2f0e2;border-radius:12px;overflow:hidden;margin-bottom:14px}.file-header{background:#f0fdf4;padding:10px 14px;font-family:monospace;font-weight:700;font-size:12px;color:#15803d;border-bottom:1px solid #d1fae5;display:flex;justify-content:space-between;align-items:center}.footer{margin-top:32px;padding-top:16px;border-top:1px solid #e2f0e2;display:flex;justify-content:space-between;font-size:11px;color:#9ca3af;flex-wrap:wrap;gap:8px}.print-btn{background:#22c55e;color:#fff;border:none;padding:9px 22px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;margin-right:8px}.csv-btn{background:#fff;color:#22c55e;border:1px solid #86efac;padding:9px 22px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer}</style></head><body><div class="wrap"><div class="no-print" style="margin-bottom:20px"><button class="print-btn" onclick="window.print()">🖨 Print / Save PDF</button><a href="${csvHref}" download="nist-report.csv"><button class="csv-btn">📊 Export CSV</button></a></div><div class="header"><div><div class="logo-row"><div class="logo-icon">⚛</div><span class="logo-name"><span>Quantum</span>Guard</span></div><div style="font-size:15px;font-weight:700;color:#374151;margin-bottom:6px">NIST SP 800-53 Security Report</div><div style="display:flex;gap:20px;flex-wrap:wrap"><span style="font-size:11px;color:#9ca3af">Generated <strong style="color:#374151">${new Date().toLocaleString()}</strong></span><span style="font-size:11px;color:#9ca3af">Target <strong style="color:#374151">${esc(target)}</strong></span></div></div><div class="score-box"><div class="score-num">${score}</div><div class="score-label">Quantum Score / 100</div><div style="display:inline-flex;align-items:center;gap:5px;background:#f0fdf4;border:1px solid #86efac;color:${scoreColor};font-size:10px;font-weight:700;padding:4px 12px;border-radius:100px;margin-top:8px">${status}</div></div></div><div class="stats"><div class="stat"><div class="stat-val" style="color:#22c55e">${total}</div><div class="stat-key">Total Findings</div></div><div class="stat"><div class="stat-val" style="color:#ef4444">${critical}</div><div class="stat-key">Critical</div></div><div class="stat"><div class="stat-val" style="color:#f59e0b">${high}</div><div class="stat-key">High</div></div><div class="stat"><div class="stat-val" style="color:#eab308">${medium}</div><div class="stat-key">Medium</div></div></div>${Object.entries(grp).map(([fname,findings])=>`<div class="file-wrap"><div class="file-header"><span>📄 ${esc(fname)}</span><span style="background:#fee2e2;color:#ef4444;font-size:10px;font-weight:700;padding:2px 9px;border-radius:100px">${findings.length} threats</span></div><table><thead><tr><th>Severity</th><th>Line</th><th>Vulnerability</th><th>Code</th><th>NIST Replacement</th></tr></thead><tbody>${findings.map(f=>`<tr><td><span class="sev" style="background:${sevBg(f.severity)};color:${sevColor(f.severity)}">${esc(f.severity)}</span></td><td style="color:#9ca3af;font-family:monospace;font-weight:600">${esc(String(f.line))}</td><td style="font-weight:700">${esc(f.vulnerability)}</td><td><code>${esc(f.code||"")}</code></td><td class="fix">✦ ${esc(f.replacement)}</td></tr>`).join("")}</tbody></table></div>`).join("")}<div class="footer"><span>QuantumGuard · NIST SP 800-53 Rev 5 · Mangsri QuantumGuard LLC · Montgomery, AL</span><span>Generated ${new Date().toLocaleDateString()}</span></div></div></body></html>`);
+    win.document.write(`<!DOCTYPE html><html><head><title>QuantumGuard NIST Report</title><style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:"Segoe UI",sans-serif;background:#f8faf8;color:#1a1a1a;font-size:13px}@media print{.no-print{display:none!important}body{background:#fff}}.wrap{max-width:1100px;margin:0 auto;padding:32px 24px 60px}.header{display:flex;justify-content:space-between;align-items:flex-start;padding-bottom:24px;border-bottom:3px solid #22c55e;margin-bottom:28px;flex-wrap:wrap;gap:16px}.logo-row{display:flex;align-items:center;gap:10px;margin-bottom:8px}.logo-icon{width:38px;height:38px;background:#22c55e;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px;color:#fff}.logo-name{font-size:22px;font-weight:900}.logo-name span{color:#22c55e}.score-box{background:#fff;border:2px solid #86efac;border-radius:14px;padding:18px 24px;text-align:center;min-width:150px}.score-num{font-size:48px;font-weight:900;line-height:1;color:${scoreColor}}.score-label{font-size:10px;color:#9ca3af;text-transform:uppercase;letter-spacing:1px;margin-top:2px}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:24px}.stat{background:#fff;border:1px solid #e2f0e2;border-radius:12px;padding:16px 18px}.stat-val{font-size:32px;font-weight:900;line-height:1;margin-bottom:4px}.stat-key{font-size:11px;color:#6b7280}table{width:100%;border-collapse:collapse;font-size:12px}th{background:#f0fdf4;padding:9px 14px;text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:1px;color:#6b7280;font-weight:700;border-bottom:2px solid #d1fae5}td{padding:9px 14px;border-bottom:1px solid #f0f4f0;vertical-align:top;color:#374151}.sev{font-size:10px;font-weight:700;padding:2px 8px;border-radius:4px;display:inline-block}code{font-family:monospace;font-size:11px;background:#f0f7f0;padding:2px 6px;border-radius:4px;color:#15803d;word-break:break-all;display:inline-block;max-width:340px}.fix{color:#2563eb;font-size:11px;font-weight:600}.file-wrap{border:1px solid #e2f0e2;border-radius:12px;overflow:hidden;margin-bottom:14px}.file-header{background:#f0fdf4;padding:10px 14px;font-family:monospace;font-weight:700;font-size:12px;color:#15803d;border-bottom:1px solid #d1fae5;display:flex;justify-content:space-between;align-items:center}.footer{margin-top:32px;padding-top:16px;border-top:1px solid #e2f0e2;display:flex;justify-content:space-between;font-size:11px;color:#9ca3af;flex-wrap:wrap;gap:8px}.print-btn{background:#22c55e;color:#fff;border:none;padding:9px 22px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;margin-right:8px}.csv-btn{background:#fff;color:#22c55e;border:1px solid #86efac;padding:9px 22px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer}</style></head><body><div class="wrap"><div class="no-print" style="margin-bottom:20px"><button class="print-btn" onclick="window.print()">🖨 Print / Save PDF</button><a href="${csvHref}" download="nist-report.csv"><button class="csv-btn">📊 Export CSV</button></a></div><div class="header"><div><div class="logo-row"><div class="logo-icon">⚛</div><span class="logo-name"><span>Quantum</span>Guard</span></div><div style="font-size:15px;font-weight:700;color:#374151;margin-bottom:6px">Cryptography findings report</div><div style="display:flex;gap:20px;flex-wrap:wrap"><span style="font-size:11px;color:#9ca3af">Generated <strong style="color:#374151">${new Date().toLocaleString()}</strong></span><span style="font-size:11px;color:#9ca3af">Target <strong style="color:#374151">${esc(target)}</strong></span></div></div><div class="score-box"><div class="score-num">${score}</div><div class="score-label">Quantum Score / 100</div><div style="display:inline-flex;align-items:center;gap:5px;background:#f0fdf4;border:1px solid #86efac;color:${scoreColor};font-size:10px;font-weight:700;padding:4px 12px;border-radius:100px;margin-top:8px">${status}</div></div></div><div class="stats"><div class="stat"><div class="stat-val" style="color:#22c55e">${total}</div><div class="stat-key">Total Findings</div></div><div class="stat"><div class="stat-val" style="color:#ef4444">${critical}</div><div class="stat-key">Critical</div></div><div class="stat"><div class="stat-val" style="color:#f59e0b">${high}</div><div class="stat-key">High</div></div><div class="stat"><div class="stat-val" style="color:#eab308">${medium}</div><div class="stat-key">Medium</div></div></div>${Object.entries(grp).map(([fname,findings])=>`<div class="file-wrap"><div class="file-header"><span>📄 ${esc(fname)}</span><span style="background:#fee2e2;color:#ef4444;font-size:10px;font-weight:700;padding:2px 9px;border-radius:100px">${findings.length} threats</span></div><table><thead><tr><th>Severity</th><th>Line</th><th>Vulnerability</th><th>Code</th><th>NIST Replacement</th></tr></thead><tbody>${findings.map(f=>`<tr><td><span class="sev" style="background:${sevBg(f.severity)};color:${sevColor(f.severity)}">${esc(f.severity)}</span></td><td style="color:#9ca3af;font-family:monospace;font-weight:600">${esc(String(f.line))}</td><td style="font-weight:700">${esc(f.vulnerability)}<br><span style="font-weight:400;font-size:10px">${esc(f.confidence)} confidence</span></td><td><code>${esc(f.code||"")}</code></td><td class="fix">✦ ${esc(f.replacement)}</td></tr>`).join("")}</tbody></table></div>`).join("")}<div class="file-wrap"><div class="file-header"><span>Related NIST SP 800-53 controls</span></div><p style="padding:10px 14px;font-size:12px">${esc(CONTROL_NOTE)}</p><table><thead><tr><th>Control</th><th>Name</th><th>Findings</th><th>Algorithms</th></tr></thead><tbody>${nistControls.map(c=>`<tr><td>${c.id}</td><td>${c.name}</td><td>${c.count||"None"}</td><td>${esc(c.algorithms.join(", "))}</td></tr>`).join("")}</tbody></table></div><div class="footer"><span>QuantumGuard ·  Mangsri QuantumGuard LLC · Montgomery, AL</span><span>Generated ${new Date().toLocaleDateString()}</span></div></div></body></html>`);
     win.document.close();
   };
 
   const handleCSV = () => {
     if (!result) return;
-    const blob = new Blob(["Severity,File,Line,Code,Fix,Priority,BusinessImpact,Context\n"+result.findings.map(f=>`"${f.severity}","${f.file}","${f.line}","${f.code.replace(/"/g,"'")}","${f.replacement}","${f.priority||""}","${f.business_impact||""}","${f.usage_context||""}"`).join("\n")],{type:"text/csv"});
+    const blob = new Blob([toCsv(FINDING_COLUMNS, result.findings.map(findingRow))],{type:"text/csv"});
     const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="quantumguard.csv";a.click();
   };
 
@@ -1069,12 +918,12 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
     const win = window.open("","_blank");
     const score = result.quantum_readiness_score;
     const sc = score>=70?"#22c55e":score>=40?"#f59e0b":"#ef4444";
-    const status = score>=70?"PQC-READY PROFILE":score>=40?"MIGRATION RECOMMENDED":"CRITICAL RISK";
+    const status = posture(result.findings);
     const critical = result.findings.filter(f=>f.severity==="CRITICAL").length;
     const high     = result.findings.filter(f=>f.severity==="HIGH").length;
     const medium   = result.findings.filter(f=>f.severity==="MEDIUM").length;
     const total    = result.total_findings;
-    const target   = result._isDemo ? "OWASP WebGoat (Demo)" : (file?.name||input||"Scan");
+    const target   = result._isDemo ? "Sample application (demo)" : (file?.name||input||"Scan");
     const grp      = result.findings.reduce((a,f)=>{if(!a[f.file])a[f.file]=[];a[f.file].push(f);return a;},{});
     // crypto inventory: unique algorithms + counts
     const cryptoInv = Object.entries(result.findings.reduce((a,f)=>{a[f.vulnerability]=(a[f.vulnerability]||{count:0,sev:f.severity,fix:f.replacement});a[f.vulnerability].count++;return a;},{}))
@@ -1175,11 +1024,11 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
       <div><div class="logo-name"><span>Quantum</span>Guard</div><div class="logo-sub">by Mangsri QuantumGuard LLC</div></div>
     </div>
     <div class="cover-title">Post-Quantum Cryptography<br>Executive Risk Report</div>
-    <div class="cover-sub">NIST FIPS 203 · FIPS 204 · FIPS 205 · SP 800-53 Rev 5</div>
+    <div class="cover-sub">Pattern-based scan. Results need review by a qualified person and are not a certification.</div>
     <div class="cover-meta">
       <span>Generated <strong>${new Date().toLocaleString()}</strong></span>
       <span>Target <strong>${esc(target)}</strong></span>
-      <span>Classification <strong>CONFIDENTIAL</strong></span>
+      ${result._isDemo?"<span><strong>SAMPLE DATA</strong></span>":""}
     </div>
   </div>
 </div>
@@ -1198,7 +1047,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
       <div class="score-bar-track"><div class="score-bar-fill"></div></div>
     </div>
     <div style="font-size:12px;color:#64748b;line-height:1.75;margin-top:8px">
-      ${score<40?"This codebase contains multiple CRITICAL cryptographic vulnerabilities that are broken by quantum computing. Immediate migration planning is required.":score<70?"This codebase has measurable quantum risk. A structured migration to NIST post-quantum standards is recommended within 12 months.":"This codebase demonstrates strong post-quantum readiness. Continue monitoring for new findings on each release."}
+      ${esc(status)}. A high score means few known patterns matched. It is not proof that the code is safe.
     </div>
     <div style="display:flex;gap:16px;margin-top:12px;flex-wrap:wrap">
       <span style="font-size:11px;color:#64748b">Files scanned: <strong style="color:#94a3b8">${result.scan_summary?.files_scanned||"N/A"}</strong></span>
@@ -1223,7 +1072,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
     ${sevHtml("Critical",critical,"#ef4444","#fff")}
     ${sevHtml("High",high,"#f59e0b","#1a1a1a")}
     ${sevHtml("Medium",medium,"#eab308","#1a1a1a")}
-    ${!critical&&!high&&!medium?`<div style="color:#22c55e;font-weight:600;font-size:13px">✓ No classical cryptography detected — proceed with PQC migration planning</div>`:""}
+    ${!critical&&!high&&!medium?`<div style="color:#22c55e;font-weight:600;font-size:13px">No known risks matched. This is not proof that none exist.</div>`:""}
   </div>
 </div>
 
@@ -1231,7 +1080,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
 <div class="section">
   <div class="section-label">Section 2</div>
   <div class="section-title">Cryptographic Inventory</div>
-  <p style="font-size:12px;color:#64748b;margin-bottom:16px">Complete inventory of cryptographic algorithms detected. Each entry maps to its NIST post-quantum replacement.</p>
+  <p style="font-size:12px;color:#64748b;margin-bottom:16px">Risky algorithms our rules matched. Safe algorithms such as AES-256 are not listed, and unmatched uses may exist.</p>
   <table class="inv">
     <thead><tr><th>Algorithm</th><th>Instances</th><th>Severity</th><th>NIST Replacement</th><th>FIPS Standard</th></tr></thead>
     <tbody>
@@ -1285,10 +1134,9 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
   <div class="section-label">Section 4</div>
   <div class="section-title">Business Impact Summary</div>
   <div class="biz-grid">
-    <div class="biz-card"><div class="biz-icon">⚡</div><div class="biz-title">Harvest Now, Decrypt Later</div><div class="biz-body">Adversaries are capturing encrypted traffic today. Data protected by RSA or ECC is at risk of decryption once cryptographically-relevant quantum computers are available — estimated 5–15 years. ${critical>0?"This codebase has "+critical+" critical findings in this category.":"No critical findings detected."}</div></div>
-    <div class="biz-card"><div class="biz-icon">📅</div><div class="biz-title">NIST 2030 Compliance Deadline</div><div class="biz-body">NIST is deprecating RSA and ECC for most uses by 2030. Organizations that have not completed migration by this date will face compliance failures, audit findings, and potential regulatory exposure. ${score<50?"This codebase requires significant migration work.":"Migration complexity is manageable."}</div></div>
-    <div class="biz-card"><div class="biz-icon">🔐</div><div class="biz-title">Cryptographic Agility</div><div class="biz-body">Many findings indicate hardcoded algorithm strings, which reduces your ability to respond rapidly to new vulnerabilities. Parameterized crypto configuration reduces future migration costs and improves security posture.</div></div>
-    <div class="biz-card"><div class="biz-icon">📋</div><div class="biz-title">Board-Level Risk Position</div><div class="biz-body">Score ${score}/100 places this codebase in the <strong style="color:${sc}">${status}</strong> category. ${score<40?"Recommend escalation to CISO and board risk committee.":score<70?"Recommend inclusion in next quarterly security review.":"No immediate escalation required — maintain current monitoring cadence."}</div></div>
+    <div class="biz-card"><div class="biz-icon">⚡</div><div class="biz-title">Harvest Now, Decrypt Later</div><div class="biz-body">Adversaries are capturing encrypted traffic today. Data protected by RSA or ECC is at risk of decryption once cryptographically-relevant quantum computers are available . Nobody knows the exact date. ${reviewControls(result.findings)[0].count} findings in this scan are quantum-vulnerable public-key uses.</div></div>
+    <div class="biz-card"><div class="biz-icon">📅</div><div class="biz-title">NIST timeline</div><div class="biz-body">NIST IR 8547 deprecates RSA and elliptic-curve algorithms after 2030 and disallows them after 2035. These dates bind US federal systems; many regulators and customers follow them.</div></div>
+    <div class="biz-card"><div class="biz-icon">📋</div><div class="biz-title">What the score means</div><div class="biz-body">${score}/100: ${esc(status)}. The score starts at 100 and drops for each matched algorithm in each file. A high score means few known patterns matched, not that the code is safe.</div></div>
   </div>
 </div>
 
@@ -1308,7 +1156,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
         return `<tr>
           <td><span class="sev" style="background:${sb3};color:${sc3};border:1px solid ${sc3}44">${esc(f.severity)}</span></td>
           <td style="font-family:'JetBrains Mono',monospace;color:#475569;font-weight:600">${esc(String(f.line))}</td>
-          <td style="font-weight:700;color:#f1f5f9">${esc(f.vulnerability)}</td>
+          <td style="font-weight:700;color:#f1f5f9">${esc(f.vulnerability)}<div style="font-weight:400;font-size:10px;color:#94a3b8">${esc(f.confidence)} confidence</div></td>
           <td><code>${esc(f.code||"")}</code></td>
           <td style="color:#60a5fa;font-size:11px">✦ ${esc(f.replacement)}</td>
         </tr>`;}).join("")}
@@ -1318,8 +1166,8 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
 
 <!-- FOOTER -->
 <div class="footer">
-  <span>QuantumGuard · NIST SP 800-53 Rev 5 · Mangsri QuantumGuard LLC · Montgomery, Alabama, USA</span>
-  <span>Generated ${new Date().toLocaleDateString()} · CONFIDENTIAL</span>
+  <span>QuantumGuard · Mangsri QuantumGuard LLC · Montgomery, Alabama, USA</span>
+  <span>Generated ${new Date().toLocaleDateString()}</span>
 </div>
 
 </body></html>`);
@@ -1333,7 +1181,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
     <div style={{ padding:20 }}>
       {result && (
         <div className="stats-grid" style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:12, marginBottom:16 }}>
-          <ScoreCard label="Quantum Risk Score" value={result.quantum_readiness_score} color={scoreColor} icon={result.quantum_readiness_score>=70?"🛡":result.quantum_readiness_score>=40?"⚠️":"🚨"} desc={result.quantum_readiness_score>=70?"Quantum Safe":result.quantum_readiness_score>=40?"At Risk":"Critical Risk"} />
+          <ScoreCard label="Quantum Readiness Score" value={result.quantum_readiness_score} color={scoreColor} icon={result.quantum_readiness_score>=70?"🛡":result.quantum_readiness_score>=40?"⚠️":"🚨"} desc={posture(result.findings)} />
           <ScoreCard label="Code Scanner Score" value={result.quantum_readiness_score} color={scoreColor} icon="🔍" desc={`${result.total_findings} vulnerabilities found`} />
           <div style={{ background:C.panel, border:`1px solid ${C.panelBorder}`, borderRadius:14, padding:"20px", boxShadow:"0 4px 20px rgba(0,0,0,0.35)", display:"flex", flexDirection:"column", justifyContent:"space-between" }}>
             <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:14 }}><div style={{ fontSize:11, color:C.muted, fontWeight:600, textTransform:"uppercase", letterSpacing:"0.08em" }}>Crypto Agility Score</div><div style={{ fontSize:20 }}>🔬</div></div>
@@ -1354,14 +1202,14 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
             <div style={{ display:"flex", alignItems:"center", gap:10 }}>
               <div style={{ width:36, height:36, borderRadius:10, background:"rgba(99,102,241,0.2)", display:"flex", alignItems:"center", justifyContent:"center", fontSize:18 }}>🎯</div>
               <div>
-                <div style={{ fontSize:14, fontWeight:700, color:"#a5b4fc" }}>Live Demo — OWASP WebGoat Analysis</div>
-                <div style={{ fontSize:11, color:"#818cf8", marginTop:1 }}>Sample scan of a real vulnerable Java application · No sign-up required</div>
+                <div style={{ fontSize:14, fontWeight:700, color:"#a5b4fc" }}>Demo: sample application</div>
+                <div style={{ fontSize:11, color:"#818cf8", marginTop:1 }}>Real scanner output for a small application we wrote to be outdated</div>
               </div>
             </div>
             <button onClick={()=>setResult(null)} style={{ fontSize:11, fontWeight:600, color:"#818cf8", background:"rgba(99,102,241,0.12)", border:"1px solid rgba(99,102,241,0.3)", borderRadius:6, padding:"5px 14px", cursor:"pointer", fontFamily:"inherit", flexShrink:0 }}>✕ Clear demo</button>
           </div>
           <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(110px,1fr))", gap:8 }}>
-            {[["28/100","Quantum Risk Score","#f87171"],["14","Findings detected","#fbbf24"],["5","Critical (P1)","#ef4444"],["47 files","Java codebase","#60a5fa"]].map(([val,label,col])=>(
+            {[[`${result.quantum_readiness_score}/100`,"Readiness score","#f87171"],[result.total_findings,"Findings","#fbbf24"],[sev.CRITICAL,"Critical","#ef4444"],[result.scan_summary.files_scanned,"Files scanned","#60a5fa"]].map(([val,label,col])=>(
               <div key={label} style={{ background:"rgba(0,0,0,0.2)", borderRadius:8, padding:"9px 12px" }}>
                 <div style={{ fontSize:18, fontWeight:800, color:col, lineHeight:1 }}>{val}</div>
                 <div style={{ fontSize:10, color:"#94a3b8", marginTop:3 }}>{label}</div>
@@ -1377,7 +1225,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
           {[{id:"github",label:"🔗 GitHub URL"},{id:"zip",label:"📁 Upload ZIP"}].map(m=>(
             <button key={m.id} onClick={()=>setMode(m.id)} style={btnStyle(mode===m.id)}>{m.label}</button>
           ))}
-          <button onClick={handleDemo} style={{ marginLeft:"auto", padding:"7px 16px", borderRadius:8, background:"linear-gradient(135deg,rgba(99,102,241,0.18),rgba(59,130,246,0.12))", border:"1px solid rgba(99,102,241,0.4)", color:"#a5b4fc", cursor:"pointer", fontSize:11, fontWeight:700, fontFamily:"inherit", whiteSpace:"nowrap", boxShadow:"0 2px 8px rgba(99,102,241,0.15)" }}>▶ Try Demo — OWASP WebGoat</button>
+          <button onClick={handleDemo} style={{ marginLeft:"auto", padding:"7px 16px", borderRadius:8, background:"linear-gradient(135deg,rgba(99,102,241,0.18),rgba(59,130,246,0.12))", border:"1px solid rgba(99,102,241,0.4)", color:"#a5b4fc", cursor:"pointer", fontSize:11, fontWeight:700, fontFamily:"inherit", whiteSpace:"nowrap", boxShadow:"0 2px 8px rgba(99,102,241,0.15)" }}>▶ Try the demo</button>
         </div>
         {mode==="zip" ? (
           <div style={{ display:"flex", gap:10, flexWrap:"wrap" }}>
@@ -1397,52 +1245,20 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
           </div>
         )}
         {loading && (
-          <div style={{ marginTop:14 }}>
-            <div style={{ background:"rgba(34,197,94,0.06)", borderRadius:"10px 10px 0 0", padding:"12px 16px", border:"1px solid rgba(34,197,94,0.25)", borderBottom:"none", display:"flex", alignItems:"center", justifyContent:"space-between", flexWrap:"wrap", gap:8 }}>
-              <div style={{ display:"flex", alignItems:"center", gap:10 }}>
-                <div style={{ width:8, height:8, borderRadius:"50%", background:C.green, animation:"pulse-ring 1.2s ease-in-out infinite" }} />
-                <span style={{ fontSize:12, color:C.green, fontWeight:700 }}>SCANNING</span>
-                <span style={{ fontSize:12, color:C.muted, fontWeight:500 }}>{SCAN_STEPS[stepIndex]}</span>
+          <div role="status" aria-live="polite" style={{ marginTop:14, border:`1px solid ${C.panelBorder}`, borderRadius:10, overflow:"hidden", background:C.input }}>
+            <div className="qg-indeterminate" />
+            <div style={{ padding:"14px 16px" }}>
+              <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:12, flexWrap:"wrap", marginBottom:10 }}>
+                <span style={{ fontSize:13, color:C.text, fontWeight:600 }}>
+                  {retryCountdown > 0 ? `The service is waking up. Trying again in ${retryCountdown}s` : "Scanning. Most repositories take under a minute"}
+                </span>
+                <span style={{ display:"flex", gap:12, alignItems:"center" }}>
+                  <span style={{ fontSize:12, color:C.textMid, fontVariantNumeric:"tabular-nums" }}>{Math.floor(elapsedMs/1000)}s</span>
+                  <button onClick={() => abortControllerRef.current?.abort()} style={{ padding:"4px 12px", borderRadius:6, background:"transparent", border:`1px solid ${C.panelBorder}`, color:C.text, cursor:"pointer", fontSize:12 }}>Cancel</button>
+                </span>
               </div>
-              <div style={{ display:"flex", gap:16, alignItems:"center" }}>
-                {retryCountdown > 0 && (
-                  <span style={{ fontSize:11, color:C.amber, fontFamily:"monospace", fontWeight:700 }}>⏳ Retrying in {retryCountdown}s...</span>
-                )}
-                <span style={{ fontSize:11, color:C.muted, fontFamily:"monospace" }}>⏱ {(elapsedMs/1000).toFixed(1)}s</span>
-                <span style={{ fontSize:11, color:C.amber, fontFamily:"monospace" }}>⚠ {issuesFound} issues</span>
-                <span style={{ fontSize:11, color:C.textMid, fontFamily:"monospace" }}>📁 {filesScanned} files</span>
-                <span style={{ fontSize:12, fontWeight:800, color:C.green, fontFamily:"monospace" }}>{progress}%</span>
-                <button onClick={() => abortControllerRef.current?.abort()} style={{ padding:"3px 12px", borderRadius:6, background:"rgba(239,68,68,0.12)", border:"1px solid rgba(239,68,68,0.35)", color:C.red, cursor:"pointer", fontSize:11, fontWeight:700, fontFamily:"inherit" }}>✕ Cancel</button>
-              </div>
+              <div style={{ fontSize:12, color:C.textMid, lineHeight:1.7 }}>What happens: {SCAN_STAGES.map(t => t.toLowerCase()).join(", then ")}. Findings appear when the scan ends.</div>
             </div>
-            <div style={{ background:"rgba(255,255,255,0.04)", height:4, overflow:"hidden", border:"1px solid rgba(34,197,94,0.2)", borderTop:"none", borderBottom:"none" }}>
-              <div style={{ background:"linear-gradient(90deg,#22c55e,#4ade80,#22c55e)", backgroundSize:"200% 100%", height:4, width:`${progress}%`, transition:"width 0.4s ease", boxShadow:"0 0 12px rgba(34,197,94,0.7)" }} />
-            </div>
-            <div style={{ background:"rgba(34,197,94,0.04)", border:"1px solid rgba(34,197,94,0.2)", borderTop:"none", borderBottom:"none", padding:"8px 16px", display:"flex", gap:6, flexWrap:"wrap" }}>
-              {SCAN_STEPS.map((s,i)=>(
-                <div key={i} style={{ fontSize:10, fontWeight:i<stepIndex?600:i===stepIndex?700:500, padding:"3px 10px", borderRadius:100, background:i<stepIndex?"rgba(34,197,94,0.18)":i===stepIndex?C.green:"rgba(255,255,255,0.04)", color:i<stepIndex?C.green:i===stepIndex?"#fff":C.muted, border:i===stepIndex?"none":`1px solid ${i<stepIndex?"rgba(34,197,94,0.3)":"rgba(255,255,255,0.06)"}`, transition:"all 0.3s", display:"flex", alignItems:"center", gap:4 }}>
-                  {i<stepIndex?"✓ ":i===stepIndex?"▶ ":""}{s.replace("...","")}</div>
-              ))}
-            </div>
-            <div style={{ background:"#0a0e1a", border:"1px solid rgba(34,197,94,0.25)", borderTop:"none", borderRadius:"0 0 10px 10px", height:240, overflowY:"auto", padding:"12px 14px", fontFamily:"'DM Mono','Fira Mono','Consolas',monospace", fontSize:11, lineHeight:1.7 }}>
-              <div style={{ color:"#4b5563", marginBottom:8, paddingBottom:8, borderBottom:"1px solid rgba(255,255,255,0.05)" }}>
-                <span style={{ color:C.green }}>quantumguard</span><span style={{ color:"#4b5563" }}>@scanner</span><span style={{ color:"#334155" }}> — scanning: </span><span style={{ color:"#60a5fa" }}>{input||file?.name||"target"}</span>
-              </div>
-              {scanLogs.map(log=>{
-                const cfg={info:{icon:"›",color:C.textMid,prefix:"[INFO]   "},success:{icon:"✓",color:C.green,prefix:"[OK]     "},warn:{icon:"⚠",color:C.amber,prefix:"[WARN]   "},critical:{icon:"✕",color:C.critical,prefix:"[VULN]   "}}[log.type]||{icon:"›",color:C.muted,prefix:"[LOG]    "};
-                return (<div key={log.id} style={{ display:"flex", gap:8, marginBottom:2 }}>
-                  <span style={{ color:"#334155", flexShrink:0, userSelect:"none" }}>{new Date().toLocaleTimeString("en-US",{hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit"})}</span>
-                  <span style={{ color:cfg.color, flexShrink:0, fontWeight:700 }}>{cfg.prefix}</span>
-                  <span style={{ color:cfg.color }}>{log.text}</span>
-                </div>);
-              })}
-              <div style={{ display:"flex", alignItems:"center", gap:6, marginTop:4 }}>
-                <span style={{ color:"#334155" }}>{new Date().toLocaleTimeString("en-US",{hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit"})}</span>
-                <span style={{ color:C.green, animation:"cursor-blink 1s step-end infinite" }}>█</span>
-              </div>
-              <div ref={logEndRef} />
-            </div>
-            <style>{`@keyframes cursor-blink{0%,100%{opacity:1}50%{opacity:0}}`}</style>
           </div>
         )}
         {error && (() => {
@@ -1474,9 +1290,9 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
             <div style={{ fontSize:11, color:C.muted, marginBottom:16 }}>No sign-up required for public GitHub repositories.</div>
             <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
               {[
-                { n:1, title:"Paste a GitHub URL", desc:"Enter any public repo — e.g. github.com/OWASP/WebGoat", done: input.trim().length > 0 || mode !== "github" },
-                { n:2, title:"Run the scan", desc:"Click Run Scan — QuantumGuard analyses your code in ~15s", done: false },
-                { n:3, title:"Download your report", desc:"Export a board-ready PDF, CSV, or CBOM JSON from the results panel", done: false },
+                { n:1, title:"Paste a GitHub URL", desc:"Use your own, or one you have permission to scan", done: input.trim().length > 0 || mode !== "github" },
+                { n:2, title:"Run the scan", desc:"Click Run Scan — most repositories take under a minute", done: false },
+                { n:3, title:"Download your report", desc:"Export a PDF, CSV or CBOM file from the results", done: false },
               ].map(({ n, title, desc, done }) => (
                 <div key={n} style={{ display:"flex", gap:14, alignItems:"flex-start", padding:"12px 16px", borderRadius:10, background: done ? "rgba(34,197,94,0.06)" : "rgba(255,255,255,0.02)", border:`1px solid ${done?"rgba(34,197,94,0.2)":C.panelBorder}`, transition:"all 0.2s" }}>
                   <div style={{ width:28, height:28, borderRadius:"50%", background: done ? "linear-gradient(135deg,#22c55e,#16a34a)" : "rgba(255,255,255,0.06)", border: done ? "none" : `1px solid ${C.panelBorder}`, display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0, fontSize:done?14:12, fontWeight:700, color: done ? "#fff" : C.muted }}>{done ? "✓" : n}</div>
@@ -1492,7 +1308,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
           <div style={{ background:"rgba(99,102,241,0.06)", border:"1px solid rgba(99,102,241,0.2)", borderRadius:12, padding:"16px 20px", display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:12 }}>
             <div>
               <div style={{ fontSize:12, fontWeight:700, color:"#a5b4fc", marginBottom:3 }}>Not sure where to start?</div>
-              <div style={{ fontSize:11, color:"#64748b", lineHeight:1.6 }}>Try our interactive demo — pre-loaded scan of OWASP WebGoat with 14 real findings.</div>
+              <div style={{ fontSize:11, color:"#64748b", lineHeight:1.6 }}>See real scanner output for a small sample application.</div>
             </div>
             <button onClick={handleDemo} style={{ padding:"9px 20px", borderRadius:9, background:"linear-gradient(135deg,rgba(99,102,241,0.25),rgba(59,130,246,0.18))", border:"1px solid rgba(99,102,241,0.4)", color:"#a5b4fc", cursor:"pointer", fontSize:12, fontWeight:700, fontFamily:"inherit", whiteSpace:"nowrap" }}>▶ Try Demo</button>
           </div>
@@ -1611,7 +1427,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
 
           <div className="charts-grid" style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12, marginBottom:16 }}>
             <Panel title="Severity Distribution" accent><SevBar label="Critical" count={sev.CRITICAL} total={result.total_findings} color={C.critical} /><SevBar label="High" count={sev.HIGH} total={result.total_findings} color={C.amber} /><SevBar label="Medium" count={sev.MEDIUM} total={result.total_findings} color={C.medium} /></Panel>
-            <Panel title="Score Breakdown" accent><SevBar label="Crypto Issues" count={sev.CRITICAL} total={result.total_findings} color={C.critical} /><SevBar label="TLS / Protocol" count={sev.HIGH} total={result.total_findings} color={C.amber} /><SevBar label="Hash / Secrets" count={sev.MEDIUM} total={result.total_findings} color={C.medium} /></Panel>
+            <Panel title="Findings by Type" accent>{countFamilies(result.findings).map(({ id, label, count }) => <SevBar key={id} label={label} count={count} total={result.total_findings} color={C.green} />)}</Panel>
           </div>
 
           <Panel title="Export & Share" accent>
@@ -1666,7 +1482,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
                         {f.priority && <PriorityBadge priority={f.priority} />}
                         {f.usage_context && f.usage_context !== "unknown" && <ContextBadge context={f.usage_context} />}
                         {f.confidence_score !== undefined && <ConfidencePill score={f.confidence_score} label={f.confidence} />}
-                        <button onClick={()=>handleAiFix(f)} style={{ marginLeft:"auto", padding:"3px 12px", borderRadius:6, background:"rgba(34,197,94,0.1)", border:"1px solid rgba(34,197,94,0.3)", color:C.green, cursor:"pointer", fontSize:10, fontWeight:700, transition:"all 0.2s" }}>⚡ AI Fix</button>
+                        <button onClick={()=>handleAiFix(f)} style={{ marginLeft:"auto", padding:"3px 12px", borderRadius:6, background:"rgba(34,197,94,0.1)", border:"1px solid rgba(34,197,94,0.3)", color:C.green, cursor:"pointer", fontSize:10, fontWeight:700, transition:"all 0.2s" }}>Fix guide</button>
                         <button onClick={()=>setExpandedFindings(p=>({...p,[key]:!p[key]}))} style={{ padding:"3px 10px", borderRadius:6, background:isExpanded?"rgba(59,130,246,0.15)":"rgba(255,255,255,0.05)", border:`1px solid ${isExpanded?"rgba(59,130,246,0.4)":C.panelBorder}`, color:isExpanded?"#60a5fa":C.muted, cursor:"pointer", fontSize:10, fontWeight:600, transition:"all 0.2s" }}>
                           {isExpanded?"▲ Hide":"▼ Details"}
                         </button>
@@ -1881,7 +1697,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
         <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,0.7)", zIndex:999, display:"flex", alignItems:"center", justifyContent:"center", padding:16, backdropFilter:"blur(4px)" }}>
           <div style={{ background:C.panel, borderRadius:16, width:"100%", maxWidth:640, maxHeight:"80vh", display:"flex", flexDirection:"column", boxShadow:"0 24px 80px rgba(0,0,0,0.6)", border:`1px solid ${C.panelBorder}` }}>
             <div style={{ padding:"14px 18px", borderBottom:`1px solid ${C.panelBorder}`, display:"flex", justifyContent:"space-between", alignItems:"center" }}>
-              <span style={{ fontSize:14, fontWeight:700, color:C.text }}>⚡ AI Migration Assistant</span>
+              <span style={{ fontSize:14, fontWeight:700, color:C.text }}>Fix guide</span>
               <button onClick={()=>{setAiModal(null);setAiResult(null);}} style={{ background:"transparent", border:"none", color:C.muted, cursor:"pointer", fontSize:20 }}>✕</button>
             </div>
             <div style={{ padding:16, borderBottom:`1px solid ${C.panelBorder}`, background:"rgba(239,68,68,0.05)" }}>
@@ -1891,7 +1707,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
               {aiLoading ? (
                 <div style={{ textAlign:"center", padding:32 }}>
                   <div style={{ width:8, height:8, borderRadius:"50%", background:C.green, margin:"0 auto 12px", animation:"pulse-ring 1.2s ease-in-out infinite" }} />
-                  <div style={{ fontSize:13, color:C.green, fontWeight:600 }}>Generating AI fix...</div>
+                  <div style={{ fontSize:13, color:C.green, fontWeight:600 }}>Loading the fix guide...</div>
                 </div>
               ) : aiResult ? (
                 <div>
@@ -1911,6 +1727,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
 // AGILITY PAGE — unchanged
 // ══════════════════════════════════════════════════════════════
 function AgilityPage() {
+  const { jwtToken } = useAuth();
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
@@ -1918,7 +1735,7 @@ function AgilityPage() {
   const handleCheck = async () => {
     if (!input) return; setLoading(true); setError(null); setResult(null);
     try {
-      const res = await fetch(`${API}/check-agility`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({github_url:input})});
+      const res = await fetch(`${API}/check-agility`,{method:"POST",headers:{...(await accountHeaders(jwtToken)),"Content-Type":"application/json"},body:JSON.stringify({github_url:input})});
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail||"Check failed");
       setResult(data);
@@ -2087,17 +1904,15 @@ function HistoryPage({ user }) {
 
   const exportCSV = () => {
     if (!history.length) return;
-    const rows = ["Target,Date,Score,Findings,Trend",
-      ...history.map((scan, i) => {
+    const rows = toCsv(["Target","Date","Score","Findings","Trend"], history.map((scan, i) => {
         const prev = history[i + 1];
         const score = getScore(scan);
         const prevScore = prev ? getScore(prev) : null;
         const trend = typeof score === "number" && typeof prevScore === "number"
           ? score > prevScore ? "Improved" : score < prevScore ? "Worsened" : "Stable"
           : "—";
-        return `"${getTarget(scan)}","${formatDate(scan)}",${score},${getFindings(scan)},${trend}`;
-      })
-    ].join("\n");
+        return [getTarget(scan), formatDate(scan), score, getFindings(scan), trend];
+      }));
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([rows], { type:"text/csv" }));
     a.download = "scan-history.csv"; a.click();
@@ -2137,7 +1952,7 @@ function HistoryPage({ user }) {
 
       {source==="jwt" && (
         <div style={{ background:"rgba(34,197,94,.06)",border:"1px solid rgba(34,197,94,.18)",borderRadius:8,padding:"7px 14px",marginBottom:14,fontSize:11,color:C.green,display:"flex",alignItems:"center",gap:6 }}>
-          🗄 PostgreSQL — history persists across sessions and devices
+          Saved to your account
         </div>
       )}
 
@@ -2500,14 +2315,16 @@ function OrgPage({ user }) {
 // MIGRATION PAGE — unchanged
 // ══════════════════════════════════════════════════════════════
 function MigrationPage({ user }) {
-  const [migrationStatus, setMigrationStatus] = useState({});
+  const storeKey = `qg-migration-${user?.uid || user?.id || "local"}`;
+  const [migrationStatus, setMigrationStatus] = useState(() => { try { return JSON.parse(localStorage.getItem(storeKey)) || {}; } catch { return {}; } });
+  useEffect(() => { try { localStorage.setItem(storeKey, JSON.stringify(migrationStatus)); } catch { /* private browsing */ } }, [storeKey, migrationStatus]);
   const vulnTypes = ["RSA","ECC","DH","DSA","MD5","SHA1","RC4","DES","ECB_MODE","WEAK_TLS","HARDCODED_SECRET"];
   const getStatus = v => migrationStatus[v]||"pending";
   const setStatus = (v,s) => setMigrationStatus(p=>({...p,[v]:s}));
   const totalFixed = Object.values(migrationStatus).filter(s=>s==="fixed").length;
   const totalIP = Object.values(migrationStatus).filter(s=>s==="in_progress").length;
   const progress = Math.round((totalFixed/vulnTypes.length)*100);
-  const fixes = {RSA:"CRYSTALS-Kyber (ML-KEM FIPS 203)",ECC:"CRYSTALS-Dilithium (ML-DSA FIPS 204)",DH:"CRYSTALS-Kyber (ML-KEM FIPS 203)",DSA:"CRYSTALS-Dilithium (ML-DSA FIPS 204)",MD5:"SHA-3-256 or BLAKE3",SHA1:"SHA-3-256 or BLAKE3",RC4:"AES-256-GCM",DES:"AES-256-GCM",ECB_MODE:"AES-256-GCM",WEAK_TLS:"TLS 1.3",HARDCODED_SECRET:"AWS Secrets Manager"};
+  const fixes = {RSA:"ML-KEM (FIPS 203)",ECC:"ML-DSA (FIPS 204)",DH:"ML-KEM (FIPS 203)",DSA:"ML-DSA (FIPS 204)",MD5:"SHA-256 or SHA3-256",SHA1:"SHA-256 or SHA3-256",RC4:"AES-256-GCM",DES:"AES-256-GCM",ECB_MODE:"AES-256-GCM",WEAK_TLS:"TLS 1.3",HARDCODED_SECRET:"AWS Secrets Manager"};
   const sevOf = v => ["RSA","ECC","RC4","DES"].includes(v)?"CRITICAL":["DH","DSA","ECB_MODE","WEAK_TLS","HARDCODED_SECRET"].includes(v)?"HIGH":"MEDIUM";
   if (!user) return (
     <div style={{ padding:20 }}>
@@ -2520,6 +2337,7 @@ function MigrationPage({ user }) {
   return (
     <div style={{ padding:20 }}>
       <Panel title="Migration Progress" accent>
+        <p style={{ fontSize:12, color:C.textMid, marginBottom:12 }}>A checklist you tick yourself. It is saved in this browser only and is not linked to your scans.</p>
         <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:14, flexWrap:"wrap", gap:8 }}>
           <div style={{ fontSize:40, fontWeight:800, color:progress>=70?C.green:progress>=40?C.amber:C.red }}>{progress}%</div>
           <div style={{ display:"flex", gap:20 }}>
@@ -2556,116 +2374,50 @@ function MigrationPage({ user }) {
 // ══════════════════════════════════════════════════════════════
 // ANALYTICS, DOCS, UNIFIED RISK — unchanged (copy verbatim)
 // ══════════════════════════════════════════════════════════════
-function AnalyticsPage() {
-  const VULN_DIST = [
-    { name:"RSA / Asymmetric",   count:38, color:C.red    },
-    { name:"ECC / ECDH / ECDSA", count:27, color:"#f97316"},
-    { name:"DH / DHE",           count:18, color:C.amber  },
-    { name:"MD5 / SHA-1",        count:22, color:"#eab308"},
-    { name:"DSA",                count:9,  color:C.textMid},
-    { name:"ECB Mode / Weak Enc",count:14, color:"#a78bfa"},
-  ];
-  const maxCount = Math.max(...VULN_DIST.map(v => v.count));
-
-  return (
-    <div style={{ padding:"24px 20px", maxWidth:900, margin:"0 auto" }}>
-      {/* Top metrics */}
-      <div className="analytics-grid" style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))", gap:12, marginBottom:20 }}>
-        {[
-          { label:"Languages", value:"8", icon:"💻", color:C.green, desc:"Python, JS, Java, TS, Go, Rust, C, C++" },
-          { label:"Vuln Patterns", value:"50+", icon:"🔍", color:C.red,  desc:"RSA, ECC, DH, DSA, MD5 & more" },
-          { label:"NIST Aligned", value:"2024", icon:"📋", color:C.blue, desc:"FIPS 203, 204, 205" },
-          { label:"Y2Q Deadline", value:"2030", icon:"⏰", color:C.amber,desc:"CRQC expected to arrive" },
-        ].map(m => (
-          <div key={m.label} style={{ background:C.panel, border:`1px solid ${C.panelBorder}`, borderRadius:12, padding:"16px 18px" }}>
-            <div style={{ fontSize:22, marginBottom:6 }}>{m.icon}</div>
-            <div style={{ fontSize:26, fontWeight:900, color:m.color, lineHeight:1, marginBottom:4 }}>{m.value}</div>
-            <div style={{ fontSize:11, fontWeight:700, color:C.textMid, marginBottom:2 }}>{m.label}</div>
-            <div style={{ fontSize:10, color:C.muted }}>{m.desc}</div>
-          </div>
-        ))}
-      </div>
-
-      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:16, marginBottom:16 }} className="analytics-grid">
-        {/* Vulnerability distribution chart */}
-        <Panel title="Vulnerability Type Distribution" accent>
-          <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
-            {VULN_DIST.map(v => (
-              <div key={v.name}>
-                <div style={{ display:"flex", justifyContent:"space-between", marginBottom:4 }}>
-                  <span style={{ fontSize:11, color:C.textMid, fontWeight:500 }}>{v.name}</span>
-                  <span style={{ fontSize:11, fontWeight:700, color:v.color }}>{v.count} findings</span>
-                </div>
-                <div style={{ height:7, borderRadius:4, background:"rgba(255,255,255,0.05)", overflow:"hidden" }}>
-                  <div style={{ height:"100%", width:`${(v.count/maxCount)*100}%`, background:v.color, borderRadius:4, transition:"width 0.6s ease" }} />
-                </div>
-              </div>
-            ))}
-          </div>
-          <div style={{ fontSize:10, color:C.muted, marginTop:12 }}>Based on aggregate scan data across all QuantumGuard users</div>
-        </Panel>
-
-        {/* Severity breakdown donut-style */}
-        <Panel title="Severity Breakdown" accent>
-          {[
-            { label:"Critical", pct:34, color:C.red,    desc:"RSA key generation, ECDH, RSA signing" },
-            { label:"High",     pct:29, color:C.amber,  desc:"MD5/SHA-1 hashing, weak key exchange" },
-            { label:"Medium",   pct:28, color:"#eab308", desc:"Config files, dependency manifests" },
-            { label:"Low",      pct:9,  color:C.green,  desc:"Informational / inventory items" },
-          ].map(s => (
-            <div key={s.label} style={{ marginBottom:12 }}>
-              <div style={{ display:"flex", justifyContent:"space-between", marginBottom:4 }}>
-                <div>
-                  <span style={{ fontSize:12, fontWeight:700, color:s.color }}>{s.label}</span>
-                  <span style={{ fontSize:10, color:C.muted, marginLeft:8 }}>{s.desc}</span>
-                </div>
-                <span style={{ fontSize:12, fontWeight:700, color:s.color }}>{s.pct}%</span>
-              </div>
-              <div style={{ height:6, borderRadius:3, background:"rgba(255,255,255,0.05)", overflow:"hidden" }}>
-                <div style={{ height:"100%", width:`${s.pct}%`, background:s.color, borderRadius:3 }} />
-              </div>
-            </div>
-          ))}
-        </Panel>
-      </div>
-
-      {/* Timeline */}
-      <Panel title="PQC Migration Timeline" accent>
-        <div style={{ position:"relative", paddingLeft:28 }}>
-          <div style={{ position:"absolute", left:10, top:8, bottom:8, width:2, background:`linear-gradient(to bottom,${C.green},${C.red})`, borderRadius:2 }} />
-          {[
-            { year:"Aug 2024", event:"NIST finalizes PQC standards — FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA)", color:C.green },
-            { year:"2026",     event:"QuantumGuard launches — automated PQC vulnerability detection for development teams", color:C.blue },
-            { year:"2027",     event:"Regulatory pressure intensifies — financial & government sectors must show PQC roadmaps", color:C.amber },
-            { year:"2028",     event:"NIST recommends deprecating RSA-2048 and P-256 for new systems", color:C.amber },
-            { year:"2030 ⚠",  event:"Y2Q deadline — cryptographically relevant quantum computers expected. All classical asymmetric crypto at risk.", color:C.red },
-          ].map((t, i) => (
-            <div key={i} style={{ display:"flex", gap:16, marginBottom: i < 4 ? 18 : 0, alignItems:"flex-start" }}>
-              <div style={{ width:8, height:8, borderRadius:"50%", background:t.color, flexShrink:0, marginTop:5, boxShadow:`0 0 6px ${t.color}` }} />
-              <div style={{ flex:1, paddingBottom: i < 4 ? 0 : 0 }}>
-                <span style={{ fontSize:11, fontWeight:800, color:t.color, display:"block", marginBottom:2 }}>{t.year}</span>
-                <span style={{ fontSize:12, color:C.textMid, lineHeight:1.65 }}>{t.event}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-      </Panel>
-    </div>
-  );
+function AnalyticsPage({ user, onSignIn, onScan }) {
+  const { jwtToken } = useAuth();
+  const uid = user?.uid;
+  const loadScans = useCallback(async () => {
+    if (jwtToken) {
+      const res = await fetch(`${API}/auth/history`, { headers: await accountHeaders(jwtToken) });
+      if (!res.ok) throw new Error("history unavailable");
+      return ((await res.json()).history || []).map(h => ({ target:h.target, score:h.score, findings:h.findings, time:new Date(h.created_at).getTime() }));
+    }
+    const snap = await getDocs(query(collection(db,"scans"), where("userId","==",uid), orderBy("createdAt","desc")));
+    return snap.docs.map(d => d.data()).map(h => ({ target:h.filename, score:h.score, findings:h.findings, time:h.createdAt?.toMillis?.() || 0 }));
+  }, [jwtToken, uid]);
+  return <MyTrends C={C} Panel={Panel} signedIn={!!(jwtToken || uid)} loadScans={loadScans} onSignIn={onSignIn} onScan={onScan} />;
 }
 
+const CI_EXAMPLE = `curl -sf https://quantumguard-api.onrender.com/scan-github \\
+  -H "X-API-Key: $QG_KEY" -H "Content-Type: application/json" \\
+  -d "{\\"github_url\\": \\"https://github.com/$GITHUB_REPOSITORY\\"}" -o scan.json
+test "$(jq .quantum_readiness_score scan.json)" -ge 70`;
+
 function DocsPage() {
+  const para = { fontSize:13, color:C.textMid, lineHeight:1.75, marginBottom:10 };
   return (
     <div style={{ padding:20 }}>
+      <Panel title="How the score works" accent>
+        <p style={para}>The score starts at 100. For each algorithm in each file it loses 20 points if critical, 12 if high and 5 if medium. Five or more critical matches cap it at 40, and ten or more at 25. Low-confidence matches, tests and library code do not lower it.</p>
+        <p style={para}>A high score means few rules matched. It is not proof that code is safe or quantum-safe.</p>
+      </Panel>
+      <Panel title="Use it in CI" accent>
+        <p style={para}>Create an API key for your organization, store it as a secret named QG_KEY, then add this step to a workflow. It fails the build when the score is under 70.</p>
+        <pre style={{ background:C.input, border:`1px solid ${C.panelBorder}`, borderRadius:8, padding:14, fontSize:12, color:C.text, overflowX:"auto", lineHeight:1.6 }}>{CI_EXAMPLE}</pre>
+      </Panel>
       <Panel title="API Endpoints" accent>
         {[
-          {method:"POST",path:"/scan-github",     auth:"None",            desc:"Scan any public GitHub repo"},
-          {method:"POST",path:"/public-scan-zip", auth:"None",            desc:"Upload ZIP file (max 10MB)"},
-          {method:"POST",path:"/check-agility",   auth:"None",            desc:"Check crypto agility"},
-          {method:"POST",path:"/analyze-tls",     auth:"None",            desc:"Analyze TLS"},
-          {method:"GET", path:"/health",          auth:"None",            desc:"Returns {status: healthy}"},
+          {method:"POST",path:"/scan-github",      auth:"Optional", desc:"Scan a GitHub repository. 20 a minute"},
+          {method:"POST",path:"/public-scan-zip",  auth:"Optional", desc:"Scan a ZIP file up to 10 MB. 3 a minute"},
+          {method:"POST",path:"/scan-dependencies",auth:"Optional", desc:"Scan package manifests and code. 10 a minute"},
+          {method:"POST",path:"/check-agility",    auth:"Optional", desc:"Find hardcoded algorithms. 10 a minute"},
+          {method:"POST",path:"/analyze-tls",      auth:"None",     desc:"Check a public domain. 10 a minute"},
+          {method:"POST",path:"/unified-risk",     auth:"Optional", desc:"Code, agility and TLS together. 5 a minute"},
+          {method:"POST",path:"/export-cbom",      auth:"Optional", desc:"CycloneDX 1.6 CBOM. 10 a minute"},
+          {method:"GET", path:"/health",           auth:"None",     desc:"Service status"},
         ].map((e,i)=>(
-          <div key={i} style={{ display:"flex", gap:12, padding:"10px 0", borderBottom:i<5?`1px solid ${C.panelBorder}`:"none", flexWrap:"wrap", alignItems:"center" }}>
+          <div key={i} style={{ display:"flex", gap:12, padding:"10px 0", borderBottom:i<7?`1px solid ${C.panelBorder}`:"none", flexWrap:"wrap", alignItems:"center" }}>
             <Badge text={e.method} color={C.green} bg={"rgba(34,197,94,0.1)"} />
             <span style={{ fontFamily:"monospace", fontSize:12, color:C.green, fontWeight:600, minWidth:160 }}>{e.path}</span>
             <span style={{ fontSize:11, color:C.amber, minWidth:100 }}>{e.auth}</span>
@@ -2677,8 +2429,8 @@ function DocsPage() {
         {[
           {title:"Quick Start",    icon:"⚡",steps:["Go to Scanner tab","Paste GitHub repo URL","Click Run Scan","Download PDF report"]},
           {title:"Crypto Agility", icon:"🔬",steps:["Go to Agility Checker","Paste GitHub repo URL","Click Check Agility","Review hardcoded vs configurable"]},
-          {title:"Private Repos",  icon:"🔒",steps:["Click Private Repo button","Generate GitHub PAT","Paste your token","Token never stored"]},
-          {title:"Rate Limits",    icon:"⏱",steps:["/scan-github: 20/min","/public-scan-zip: 3/min","/check-agility: 10/min","/analyze-tls: 10/min"]},
+          {title:"Private Repos",  icon:"🔒",steps:["Click Private Repo button","Generate GitHub PAT","Paste your token","The token is used once and not stored"]},
+          {title:"Daily limits",   icon:"⏱",steps:["10 scans without an account","100 scans when signed in","TLS checks are not counted","Limits reset every day"]},
         ].map((d,i)=>(
           <Panel key={i} title={`${d.icon} ${d.title}`}>
             {d.steps.map((step,j)=>(
@@ -2695,30 +2447,25 @@ function DocsPage() {
 }
 
 function UnifiedRiskPage() {
+  const { jwtToken } = useAuth();
   const [github, setGithub] = useState("https://github.com/dlitz/pycrypto");
   const [domain, setDomain] = useState("google.com");
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [stepIndex, setStepIndex] = useState(0);
   const [error, setError] = useState(null);
-  const intervalRef = useRef(null);
-  const STEPS = ["Initializing scan engine...","Connecting to target...","Analyzing cryptography...","Checking TLS posture...","Calculating unified risk score...","Generating recommendations..."];
-  const NIST_CTRLS = [{id:"SC-12",name:"Cryptographic Key Management",status:"FAIL"},{id:"SC-13",name:"Cryptographic Protection",status:"FAIL"},{id:"IA-7",name:"Crypto Module Authentication",status:"WARN"},{id:"SC-8",name:"Transmission Integrity",status:"WARN"},{id:"CM-7",name:"Least Functionality",status:"PASS"}];
-  const ROADMAP = [{year:"Now",text:"Inventory all cryptographic assets — RSA, ECC, DH usages found in codebase.",danger:false},{year:"Q3 2026",text:"Begin migration: replace RSA with CRYSTALS-Kyber (FIPS 203), ECC with CRYSTALS-Dilithium (FIPS 204).",danger:false},{year:"Q1 2027",text:"Enable TLS 1.3 with hybrid PQC cipher suites on all public endpoints.",danger:false},{year:"2030",text:"Y2Q deadline — cryptographically relevant quantum computers expected to arrive.",danger:true}];
-  const startProgress = () => { setProgress(0); setStepIndex(0); let p=0; intervalRef.current = setInterval(()=>{ p+=Math.random()*8+2; if(p>92)p=92; setProgress(Math.round(p)); setStepIndex(Math.min(STEPS.length-1,Math.floor(p/(100/STEPS.length)))); },380); };
-  const stopProgress = () => { clearInterval(intervalRef.current); setProgress(100); setStepIndex(STEPS.length-1); setTimeout(()=>setProgress(0),900); };
+  const NIST_CTRLS = reviewControls(data?.scanner_result?.findings || []);
+  const ROADMAP = [{year:"Now",text:"Build an inventory of where RSA, elliptic-curve and Diffie-Hellman cryptography is used.",danger:false},{year:"Next",text:"Move key exchange to ML-KEM (FIPS 203) and signatures to ML-DSA (FIPS 204). Hybrid key exchange such as X25519MLKEM768 is a common first step for TLS.",danger:false},{year:"2030",text:"NIST deprecates RSA and elliptic-curve algorithms after this year (IR 8547).",danger:false},{year:"2035",text:"NIST disallows them after this year.",danger:true}];
   const scoreColor=(s)=>s>=70?C.green:s>=40?C.amber:C.red;
   const scoreBg=(s)=>s>=70?"rgba(34,197,94,0.1)":s>=40?"rgba(245,158,11,0.1)":"rgba(239,68,68,0.1)";
   const scoreBorder=(s)=>s>=70?"rgba(34,197,94,0.3)":s>=40?"rgba(245,158,11,0.3)":"rgba(239,68,68,0.3)";
   const riskLevel=(s)=>s>=70?"LOW RISK":s>=40?"MODERATE RISK":"CRITICAL RISK";
   const sevColor=(sev)=>sev==="CRITICAL"?C.critical:sev==="HIGH"?C.amber:C.medium;
   const sevBg=(sev)=>SEV_BG[sev]||SEV_BG.MEDIUM;
-  const ctrlStyle=(status)=>({PASS:{bg:"rgba(34,197,94,0.1)",color:C.green,dot:C.green,border:"rgba(34,197,94,0.3)"},WARN:{bg:"rgba(245,158,11,0.1)",color:C.amber,dot:C.amber,border:"rgba(245,158,11,0.3)"},FAIL:{bg:"rgba(239,68,68,0.1)",color:C.red,dot:C.critical,border:"rgba(239,68,68,0.3)"}}[status]);
-  const handleScan = async () => { if(!github||!domain) return; setLoading(true); setError(null); setData(null); startProgress(); try { const res = await fetch(`${API}/unified-risk`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({github_url:github,domain})}); const json = await res.json(); if(!res.ok) throw new Error(json.detail||"Unable to complete scan"); stopProgress(); setData(json); } catch(e) { stopProgress(); setError(safeErr(e,"Unable to complete unified risk scan. Please retry in a few moments.")); } setLoading(false); };
-  const handleCSV = () => { if(!data) return; const ur=data.unified_risk||{}; const cs=ur.component_scores||{}; const ss=data.finding_summary?.severity_summary||{}; const rows=["Metric,Value",`Unified Risk Score,${Math.round(ur.quantum_risk_score||0)}`,`Risk Level,${ur.risk_level||""}`,`Code Crypto Score,${Math.round(cs.code_crypto_score||0)}`,`Crypto Agility Score,${Math.round(cs.crypto_agility_score||0)}`,`TLS Score,${Math.round(cs.tls_score||0)}`,`Critical Findings,${ss.CRITICAL||0}`,`High Findings,${ss.HIGH||0}`,`Medium Findings,${ss.MEDIUM||0}`].join("\n"); const blob=new Blob([rows],{type:"text/csv"}); const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="unified-risk.csv";a.click(); };
+  const ctrlStyle=(status)=>({"NO FINDINGS":{bg:"transparent",color:C.textMid,dot:C.textMid,border:C.panelBorder},REVIEW:{bg:"rgba(245,158,11,0.1)",color:C.amber,dot:C.amber,border:"rgba(245,158,11,0.3)"}}[status]);
+  const handleScan = async () => { if(!github) return; setLoading(true); setError(null); setData(null); try { const res = await fetch(`${API}/unified-risk`,{method:"POST",headers:{...(await accountHeaders(jwtToken)),"Content-Type":"application/json"},body:JSON.stringify({github_url:github,domain})}); const json = await res.json(); if(!res.ok) throw new Error(json.detail||"Unable to complete scan"); setData(json); } catch(e) { setError(safeErr(e,"Unable to complete unified risk scan. Please retry in a few moments.")); } setLoading(false); };
+  const handleCSV = () => { if(!data) return; const ur=data.unified_risk||{}; const cs=ur.component_scores||{}; const ss=data.finding_summary?.severity_summary||{}; const rows=["Metric,Value",`Unified Risk Score,${Math.round(ur.quantum_risk_score||0)}`,`Risk Level,${ur.risk_level||""}`,`Code Crypto Score,${Math.round(cs.code_crypto_score||0)}`,`Crypto Agility Score,${Math.round(cs.crypto_agility_score||0)}`,`TLS Score,${cs.tls_score==null?"Not checked":Math.round(cs.tls_score)}`,`Critical Findings,${ss.CRITICAL||0}`,`High Findings,${ss.HIGH||0}`,`Medium Findings,${ss.MEDIUM||0}`].join("\n"); const blob=new Blob([rows],{type:"text/csv"}); const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="unified-risk.csv";a.click(); };
   const ur=data?.unified_risk||{}; const cs=ur.component_scores||{}; const fs=data?.finding_summary||{}; const ss=fs.severity_summary||{}; const topFindings=data?.top_findings||[];
-  const score=Math.round(ur.quantum_risk_score||0); const codeScore=Math.round(cs.code_crypto_score||0); const agilityScore=Math.round(cs.crypto_agility_score||0); const tlsScore=Math.round(cs.tls_score||0);
+  const score=Math.round(ur.quantum_risk_score||0); const codeScore=Math.round(cs.code_crypto_score||0); const agilityScore=Math.round(cs.crypto_agility_score||0); const tlsScore=cs.tls_score==null?null:Math.round(cs.tls_score);
   const totalFindings=(ss.CRITICAL||0)+(ss.HIGH||0)+(ss.MEDIUM||0)+(ss.LOW||0);
   // NEW: executive risk from unified result
   const execRisk = ur.executive_risk || {};
@@ -2748,17 +2495,7 @@ function UnifiedRiskPage() {
           <input value={domain} onChange={e=>setDomain(e.target.value)} placeholder="domain.com" style={{ padding:"9px 14px", borderRadius:8, border:`1.5px solid ${C.panelBorder}`, background:C.input, color:C.text, fontSize:13 }} />
         </div>
         <button onClick={handleScan} disabled={loading} style={{ padding:"9px 24px", borderRadius:8, background:loading?C.greenDark:"linear-gradient(135deg,#22c55e,#16a34a)", color:C.white, border:"none", cursor:loading?"not-allowed":"pointer", fontSize:13, fontWeight:600, boxShadow:loading?"none":"0 4px 12px rgba(34,197,94,0.3)", transition:"all 0.2s" }}>{loading?"Scanning...":"▶ Run Unified Scan"}</button>
-        {loading&&(
-          <div style={{ marginTop:12, background:"rgba(34,197,94,0.06)", borderRadius:10, padding:"14px 16px", border:"1px solid rgba(34,197,94,0.2)" }}>
-            <div style={{ display:"flex", justifyContent:"space-between", fontSize:12, color:C.green, marginBottom:8, fontWeight:500, alignItems:"center" }}>
-              <div style={{ display:"flex", alignItems:"center", gap:8 }}><div style={{ width:8, height:8, borderRadius:"50%", background:C.green, animation:"pulse-ring 1.2s ease-in-out infinite" }} /><span>✦ {STEPS[stepIndex]}</span></div>
-              <span style={{ fontWeight:700 }}>{progress}%</span>
-            </div>
-            <div style={{ background:"rgba(255,255,255,0.08)", borderRadius:6, height:6 }}>
-              <div style={{ background:"linear-gradient(90deg,#22c55e,#4ade80)", height:6, borderRadius:6, width:`${progress}%`, transition:"width 0.4s ease", boxShadow:"0 0 10px rgba(34,197,94,0.6)" }} />
-            </div>
-          </div>
-        )}
+        {loading&&(<div role="status" style={{ marginTop:12, borderRadius:10, overflow:"hidden", border:`1px solid ${C.panelBorder}` }}><div className="qg-indeterminate" /><div style={{ padding:"12px 16px", fontSize:13, color:C.textMid }}>Checking the code, its agility and TLS. This usually takes under a minute.</div></div>)}
         {error&&<div style={{ marginTop:10, background:"rgba(239,68,68,0.1)", border:"1px solid rgba(239,68,68,0.3)", borderRadius:8, padding:"10px 14px", color:C.red, fontSize:13 }}>⚠ {error}</div>}
       </div>
       {!data&&!loading&&(
@@ -2772,9 +2509,9 @@ function UnifiedRiskPage() {
         <>
           <div className="stats-grid" style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:12, marginBottom:16 }}>
             <ScoreCard label="Quantum Risk Score" value={score} color={scoreColor(score)} icon="🧠" desc={ur.risk_level||riskLevel(score)} />
-            <ScoreCard label="Code Scanner Score" value={codeScore} color={scoreColor(codeScore)} icon="🔍" desc={codeScore>=70?"Good crypto hygiene":"Vulnerable algorithms found"} />
-            <ScoreCard label="Crypto Agility Score" value={agilityScore} color={scoreColor(agilityScore)} icon="🔬" desc={agilityScore>=70?"Highly configurable":"Hardcoded crypto detected"} />
-            <ScoreCard label="TLS Security Score" value={tlsScore} color={scoreColor(tlsScore)} icon="🔐" desc={tlsScore>=70?"TLS 1.3 ready":"TLS upgrade needed"} />
+            <ScoreCard label="Code Scanner Score" value={codeScore} color={scoreColor(codeScore)} icon="🔍" desc={posture(data.scanner_result?.findings)} />
+            <ScoreCard label="Crypto Agility Score" value={agilityScore} color={scoreColor(agilityScore)} icon="🔬" desc={`${data.agility_result?.hardcoded_count||0} hardcoded settings matched`} />
+            <ScoreCard label="TLS Security Score" value={tlsScore===null?"N/A":tlsScore} suffix={tlsScore===null?"":"/100"} color={tlsScore===null?C.textMid:scoreColor(tlsScore)} icon="🔐" desc={tlsScore===null?(data.tls_error||"Not checked, so not counted"):data.tls_result?.grade_description||""} />
           </div>
 
           {/* NEW: Executive risk row */}
@@ -2797,7 +2534,7 @@ function UnifiedRiskPage() {
               )}
               {ur.clean_repo && (
                 <span style={{ background:"rgba(34,197,94,0.12)", color:C.green, fontSize:11, fontWeight:700, padding:"3px 10px", borderRadius:100 }}>
-                  ✅ Clean repo
+                  No high-risk matches
                 </span>
               )}
             </div>
@@ -2813,7 +2550,7 @@ function UnifiedRiskPage() {
           )}
           <div className="charts-grid" style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12, marginBottom:16 }}>
             <Panel title="Component breakdown" accent>
-              {[["Code crypto",codeScore,scoreColor(codeScore)],["Crypto agility",agilityScore,scoreColor(agilityScore)],["TLS security",tlsScore,scoreColor(tlsScore)]].map(([label,val,col])=>(
+              {[["Code crypto",codeScore,scoreColor(codeScore)],["Crypto agility",agilityScore,scoreColor(agilityScore)],["TLS security",tlsScore,scoreColor(tlsScore||0)]].filter(([,v])=>v!==null).map(([label,val,col])=>(
                 <div key={label} style={{ marginBottom:14 }}>
                   <div style={{ display:"flex", justifyContent:"space-between", fontSize:12, marginBottom:4 }}><span style={{ color:C.muted, fontWeight:500 }}>{label}</span><span style={{ color:col, fontWeight:700 }}>{val}/100</span></div>
                   <div style={{ background:"rgba(255,255,255,0.06)", borderRadius:4, height:8 }}><div style={{ background:col, height:8, borderRadius:4, width:`${val}%`, transition:"width 0.6s ease", boxShadow:`0 0 6px ${col}55` }} /></div>
@@ -2828,7 +2565,8 @@ function UnifiedRiskPage() {
                 ))}</>
               )}
             </Panel>
-            <Panel title="NIST SP 800-53 control status" accent>
+            <Panel title="Related NIST SP 800-53 controls" accent>
+              <p style={{ fontSize:12, color:C.textMid, marginBottom:12 }}>{CONTROL_NOTE}</p>
               {NIST_CTRLS.map(ctrl=>{ const sc=ctrlStyle(ctrl.status); return (
                 <div key={ctrl.id} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:9, fontSize:12 }}>
                   <span style={{ color:C.muted }}><span style={{ fontFamily:"monospace", color:C.green, fontWeight:700 }}>{ctrl.id}</span> — {ctrl.name}</span>
@@ -2868,7 +2606,7 @@ function UnifiedRiskPage() {
               <div style={{ fontSize:13, color:C.muted, lineHeight:1.75, background:"rgba(34,197,94,0.05)", padding:"12px 16px", borderRadius:8, border:"1px solid rgba(34,197,94,0.15)" }}>{ur.business_summary}</div>
             </Panel>
           )}
-          <Panel title="NIST remediation roadmap" accent>
+          <Panel title="Migration timeline" accent>
             {ROADMAP.map((item,i)=>(
               <div key={i} style={{ display:"flex", gap:14, padding:"10px 0", borderBottom:i<ROADMAP.length-1?`1px solid ${C.panelBorder}`:"none" }}>
                 <div style={{ background:item.danger?"rgba(239,68,68,0.15)":"rgba(34,197,94,0.15)", color:item.danger?C.red:C.green, border:`1px solid ${item.danger?"rgba(239,68,68,0.3)":"rgba(34,197,94,0.3)"}`, fontSize:11, fontWeight:700, padding:"3px 9px", borderRadius:6, flexShrink:0, height:"fit-content", marginTop:2 }}>{item.year}</div>
@@ -2891,14 +2629,11 @@ function UnifiedRiskPage() {
 // HOMEPAGE — unchanged (full copy from original)
 // ══════════════════════════════════════════════════════════════
 const NAV_GROUPS_HP = [
-  { label:"Product", items:[{icon:"⬡",title:"Quantum Scanner",desc:"AST-level crypto vulnerability scanning"},{icon:"⛨",title:"CI/CD Security Gate",desc:"Block weak crypto before it ships"},{icon:"◈",title:"TLS Analyzer",desc:"Audit TLS configs end-to-end"},{icon:"⟳",title:"Crypto Agility Checker",desc:"Measure migration readiness"},{icon:"▦",title:"Executive Reports",desc:"Board-ready risk summaries"}]},
-  { label:"Solutions", items:[{icon:"{}",title:"Developers",desc:"Shift-left crypto hygiene"},{icon:"⚿",title:"Security Teams",desc:"Enterprise vulnerability management"},{icon:"⚙",title:"DevOps",desc:"Pipeline-native enforcement"},{icon:"◈",title:"CISOs",desc:"Quantum risk posture dashboards"},{icon:"⬡",title:"Financial Services",desc:"FIPS & PQC compliance"},{icon:"✚",title:"Healthcare",desc:"HIPAA + quantum-safe data"},{icon:"⛨",title:"Government",desc:"NIST FIPS 203/204/205 readiness"}]},
-  { label:"Platform", items:[{icon:"◉",title:"Overview",desc:"How QuantumGuard works"},{icon:"⌥",title:"API",desc:"REST & GraphQL endpoints"},{icon:"⧉",title:"GitHub Actions",desc:"One-line workflow integration"},{icon:"◈",title:"Developer Docs",desc:"Guides, references, SDKs"},{icon:"⬡",title:"Integrations",desc:"Jira, Slack, ServiceNow & more"}]},
+  { label:"Product", items:[{icon:"",title:"Code scanner",desc:"Find risky cryptography in a repository or ZIP"},{icon:"",title:"TLS analyzer",desc:"Check a domain for post-quantum key exchange"},{icon:"",title:"Crypto agility",desc:"Find hardcoded algorithms"},{icon:"",title:"Unified risk",desc:"Code, agility and TLS in one score"},{icon:"",title:"Sample report",desc:"Real output for a sample application"}]},
+  { label:"Learn", items:[{icon:"",title:"Documentation",desc:"API, limits and scoring"},{icon:"",title:"Security",desc:"How your code is handled"},{icon:"",title:"About",desc:"Who builds QuantumGuard"}]},
   { label:"Pricing", items:!BILLING_ON ? [{icon:"○",title:"Free",desc:"All features free during beta"}] : [{icon:"○",title:"Free",desc:"Up to 3 scans/month"},{icon:"◈",title:"Pro",desc:"$49/mo — unlimited scans"},{icon:"⬡",title:"Team",desc:"$199/mo — org-wide coverage"},{icon:"⛨",title:"Enterprise",desc:"Custom SLAs & on-prem"}]},
-  { label:"Resources", items:[{icon:"✍",title:"Blog",desc:"PQC research & news"},{icon:"◈",title:"Documentation",desc:"Full product reference"},{icon:"⬡",title:"PQC Guide",desc:"Post-quantum explained simply"},{icon:"⛨",title:"NIST Standards",desc:"FIPS 203, 204, 205 breakdown"},{icon:"◉",title:"Customer Stories",desc:"Real migration case studies"}]},
 ];
-const NAV_MAP = {"Quantum Scanner":"scan","CI/CD Security Gate":"scan","TLS Analyzer":"tls","Crypto Agility Checker":"agility","Executive Reports":"nist","Developers":"scan","Security Teams":"scan","DevOps":"scan","CISOs":"unified","Financial Services":"scan","Healthcare":"scan","Government":"nist","Overview":"scan","API":"docs","GitHub Actions":"docs","Developer Docs":"docs","Integrations":"docs","Free":"scan","Pro":"scan","Team":"scan","Enterprise":"scan","Blog":"team","Documentation":"docs","PQC Guide":"docs","NIST Standards":"nist","Customer Stories":"team"};
-const FOOTER_MAP = {"Quantum Scanner":"scan","CI/CD Gate":"scan","TLS Analyzer":"tls","Executive Reports":"nist","About":"team","Our Team":"team","Blog":"team","Careers":"team","Security":"docs"};
+const NAV_MAP = {"Code scanner":"scan","TLS analyzer":"tls","Crypto agility":"agility","Unified risk":"unified","Sample report":"nist","Documentation":"docs","Security":"security","About":"team","Free":"scan","Pro":"scan","Team":"scan","Enterprise":"scan"};
 
 function HpNavDropdown({ item, isOpen, onToggle, onItemClick }) {
   const ref = useRef(null);
@@ -2916,129 +2651,13 @@ function HpNavDropdown({ item, isOpen, onToggle, onItemClick }) {
   );
 }
 
-// ══════════════════════════════════════════════════════════════
-// UPDATED HOMEPAGE COMPONENT — drop-in replacement for App.js
-// Changes from original:
-//   1. Hero — stronger positioning line, "Why not Snyk?" callout
-//   2. Trust Bar — replaces generic stat bar with real trust signals
-//   3. NEW: Privacy & Security Statement section
-//   4. NEW: Example Scans section (vulnerable vs clean)
-//   5. NEW: Founder / About section
-//   6. NEW: India NQM alignment badge
-//   7. Pricing — unchanged
-//   8. Footer — EIN removed
-// ══════════════════════════════════════════════════════════════
-
-// ─── paste this entire block in place of the Homepage function ───
-
-// ══════════════════════════════════════════════════════════════
-// QuantumGuard Homepage v3.0 — High-Converting Landing Page
-// Drop-in replacement for the Homepage function in App.js
-// Sections:
-//   1. Nav
-//   2. Hero — headline, subheadline, CTA, trust badges
-//   3. What Is QuantumGuard — plain English
-//   4. Why This Matters — quantum threat, harvest now decrypt later
-//   5. The Problem — user feels the pain
-//   6. How It Works — 4 steps
-//   7. Features — 6 feature cards
-//   8. Example Output — real scan preview (trust builder)
-//   9. Differentiation — vs Snyk
-//  10. Trust Section — company, disclaimer, tested on real repos
-//  11. Pricing
-//  12. Final CTA
-//  13. Footer
-// ══════════════════════════════════════════════════════════════
-
-// ══════════════════════════════════════════════════════════════
-// QuantumGuard Homepage v3.0 — High-Converting Landing Page
-// Drop-in replacement for the Homepage function in App.js
-// Sections:
-//   1. Nav
-//   2. Hero — headline, subheadline, CTA, trust badges
-//   3. What Is QuantumGuard — plain English
-//   4. Why This Matters — quantum threat, harvest now decrypt later
-//   5. The Problem — user feels the pain
-//   6. How It Works — 4 steps
-//   7. Features — 6 feature cards
-//   8. Example Output — real scan preview (trust builder)
-//   9. Differentiation — vs Snyk
-//  10. Trust Section — company, disclaimer, tested on real repos
-//  11. Pricing
-//  12. Final CTA
-//  13. Footer
-// ══════════════════════════════════════════════════════════════
-
-// ══════════════════════════════════════════════════════════════
-// QuantumGuard Homepage v4.0
-// Drop-in replacement for the Homepage function in App.js
-// Replace everything from "function Homepage(" to its closing "}"
-// ══════════════════════════════════════════════════════════════
-
-// ══════════════════════════════════════════════════════════════
-// App.js patch — wire up Privacy, Terms, Security, Disclaimer
-// Make ONLY these 4 targeted changes. Nothing else.
-// ══════════════════════════════════════════════════════════════
-
-// ── CHANGE 1 — pageTitle object ──────────────────────────────
-// FIND this in AppInner:
-//   const pageTitle = { scan:"Threat Scanner", agility: ...
-// ADD these 4 entries to the object:
-
-/*
-  privacy:    "Privacy Policy",
-  terms:      "Terms of Service",
-  security:   "Security",
-  disclaimer: "Disclaimer",
-*/
-
-// Full object after change:
-/*
-const pageTitle = {
-  scan:"Threat Scanner", agility:"Agility Checker", tls:"TLS Analyzer",
-  history:"Scan History", migration:"Migration Tracker", dashboard:"Analytics",
-  nist:"NIST Report", docs:"Documentation", team:"Our Team", unified:"Unified Risk",
-  privacy:"Privacy Policy", terms:"Terms of Service",
-  security:"Security", disclaimer:"Disclaimer",
-};
-*/
-
-
-// ── CHANGE 2 — render block in AppInner ──────────────────────
-// FIND this block (near the bottom of AppInner):
-//   {active==="team" && <TeamPage />}
-// ADD these 4 lines immediately after it:
-
-/*
-  {active==="privacy"    && <PrivacyPage />}
-  {active==="terms"      && <TermsPage />}
-  {active==="security"   && <SecurityPage />}
-  {active==="disclaimer" && <DisclaimerPage />}
-*/
-
-
-// ── CHANGE 3 — Footer links ───────────────────────────────────
-// FIND in Homepage footer:
-//   { title:"Legal", links:[["Privacy Policy",""],["Terms of Service",""],["Security",""],["Disclaimer",""]] }
-// CHANGE to:
-//   { title:"Legal", links:[["Privacy Policy","privacy"],["Terms of Service","terms"],["Security","security"],["Disclaimer","disclaimer"]] }
-
-
-// ── CHANGE 4 — Add the 4 page components ─────────────────────
-// PASTE these 4 functions anywhere before AppInner in App.js
-// (e.g. right after TeamPage)
-
-// ════════════════════════════════════════════════════════════
-// PASTE THESE 4 COMPONENTS INTO App.js BEFORE AppInner
-// ════════════════════════════════════════════════════════════
-
 function PrivacyPage() {
   const bg    = "#0a0e1a";
   const card  = "#0d1220";
   const bdr   = "#1e2d40";
   const text  = "#f1f5f9";
   const mid   = "#94a3b8";
-  const muted = "#4b5563";
+  const muted = "#8b98ab";
   const green = "#22c55e";
   const gdim  = "rgba(34,197,94,0.1)";
   const gbdr  = "rgba(34,197,94,0.2)";
@@ -3144,15 +2763,15 @@ function PrivacyPage() {
             "Scan metadata: repository URL, timestamp, score, finding counts. Not the source code content.",
           ].map((t,i) => <Item key={i}>{t}</Item>)}
           <Callout icon="🔒" title="What we do NOT collect"
-            body="We do not collect your source code content. Files are read in memory and never written to any database. We do not collect passwords or payment credentials." />
+            body="We do not collect your source code content. Files are kept in a temporary folder during the scan and never written to a database. Passwords are stored only as a hash. Stripe handles payment details." />
         </Section>
 
         <Section id="scanning" title="2. How Scanning Works">
           <P>Your code is never stored. Here is exactly what happens during a scan.</P>
           <Callout icon="⚡" title="Public GitHub scan"
-            body="Repository is fetched via GitHub API, cloned to a temporary sandboxed directory, analyzed in memory, and deleted immediately after the scan — success or failure." />
+            body="Repository is fetched via GitHub API, unpacked to a temporary folder, analyzed, and deleted after the scan — success or failure." />
           <Callout icon="📁" title="ZIP file upload"
-            body="ZIP is received, extracted to a temporary directory, analyzed in memory, and deleted immediately. Never written to a database." />
+            body="ZIP is received, unpacked to a temporary folder, analyzed, and deleted after the scan. Never written to a database." />
           <Callout icon="🔑" title="Private repo (OAuth token)"
             body="Token is used for a single API request and never stored in our database or logs. Exists in memory for the duration of the scan only." />
           <P>What IS stored: scan metadata — repo URL, timestamp, finding counts, score, and user ID (if authenticated). Source code content is never stored.</P>
@@ -3193,7 +2812,10 @@ function PrivacyPage() {
         <Section id="sharing" title="5. Data Sharing">
           <P>We do not sell, trade, or rent your personal information. We share data only in these limited circumstances:</P>
           {["Stripe — payment processing for paid plans.",
-            "Render.com — our cloud infrastructure provider.",
+            "Render — runs the API and database.",
+            "Vercel — hosts the website.",
+            "Google Firebase — Google sign-in, and scan history for people who use it.",
+            "EmailJS — sends a report when you ask us to email one.",
             "Law enforcement — if required by law or court order.",
             "Business transfer — in the event of a merger or acquisition.",
           ].map((t,i) => <Item key={i}>{t}</Item>)}
@@ -3241,7 +2863,7 @@ function TermsPage() {
   const bdr   = "#1e2d40";
   const text  = "#f1f5f9";
   const mid   = "#94a3b8";
-  const muted = "#4b5563";
+  const muted = "#8b98ab";
   const green = "#22c55e";
   const gdim  = "rgba(34,197,94,0.1)";
   const gbdr  = "rgba(34,197,94,0.2)";
@@ -3415,7 +3037,7 @@ function SecurityPage() {
   const bdr   = "#1e2d40";
   const text  = "#f1f5f9";
   const mid   = "#94a3b8";
-  const muted = "#4b5563";
+  const muted = "#8b98ab";
   const green = "#22c55e";
   const gdim  = "rgba(34,197,94,0.1)";
   const gbdr  = "rgba(34,197,94,0.2)";
@@ -3454,8 +3076,8 @@ function SecurityPage() {
           <h1 style={{ fontSize:"clamp(28px,4vw,44px)", fontWeight:900, letterSpacing:"-.04em",
             color:text, marginBottom:14, lineHeight:1.1 }}>Security at QuantumGuard</h1>
           <p style={{ fontSize:15, color:mid, lineHeight:1.7 }}>
-            We are a security product. We hold ourselves to a high standard.
-            Here is exactly what we do to protect you and your code.
+            Security matters to us as well as to you.
+            This page says what we do today, and what we do not do yet.
           </p>
         </div>
       </div>
@@ -3465,18 +3087,18 @@ function SecurityPage() {
         <div style={{ marginBottom:16, fontSize:11, fontWeight:700, color:"#22c55e", letterSpacing:".08em", textTransform:"uppercase" }}>Key Security Commitments</div>
         <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))", gap:14, marginBottom:48 }}>
           {[
-            { icon:"🗑️", title:"No persistent code storage",
-              body:"Your source code is never written to disk, a database, or any long-term storage. Every scan runs in a temporary in-memory context and is discarded the moment the result is returned." },
-            { icon:"💾", title:"Scanned entirely in memory",
-              body:"Repository content is loaded into RAM for analysis only. No temp files containing your code are written to the server filesystem. The process is stateless from your code's perspective." },
-            { icon:"🔒", title:"Token redaction in logs",
-              body:"A log-scrubbing filter strips GitHub personal access tokens, OAuth tokens, and API keys before any line is written to application logs. Tokens match GHP, GHSA, and GitHub fine-grained PAT patterns." },
-            { icon:"🛡️", title:"SSRF protections",
-              body:"Repository URLs are validated against an allowlist of GitHub.com domains. HTTP redirect following is disabled. Private IP ranges, loopback, and link-local addresses are blocked at the HTTP client level." },
-            { icon:"📦", title:"Secure ZIP extraction",
-              body:"Uploaded ZIPs are extracted in an isolated temp directory with path traversal prevention: absolute paths, backslash tricks, and symlinks are rejected before any file is written. Archive size is capped." },
-            { icon:"🌐", title:"TLS 1.3 in transit",
-              body:"All communication between the browser and the API is encrypted via HTTPS with TLS 1.3. The API is served through Render's edge, which enforces HSTS and modern cipher suites." },
+            { icon:"🗑️", title:"Code is deleted after the scan",
+              body:"Code is unpacked to a private temporary folder on our server and deleted when the scan ends, whether it succeeds or fails. It is not written to a database." },
+            { icon:"💾", title:"What we keep",
+              body:"For signed-in users: the target name, score, number of findings and time. Findings and code are returned to your browser and not kept." },
+            { icon:"🔒", title:"Tokens are not logged",
+              body:"A GitHub token you provide is used for that one request. A filter removes GitHub tokens, bearer tokens and passwords from log lines." },
+            { icon:"🛡️", title:"Protection against request forgery",
+              body:"Repository scans only contact GitHub. TLS checks refuse private, loopback and link-local addresses and connect to the exact address that was checked." },
+            { icon:"📦", title:"Safe archive handling",
+              body:"Archives with unsafe paths are refused, links are ignored, and size limits stop archive bombs." },
+            { icon:"🌐", title:"Encrypted in transit",
+              body:"The website and API are served over HTTPS." },
           ].map((c,i)=>(
             <div key={i} style={{ background:"#0d1220", border:`1px solid ${bdr}`, borderRadius:14, padding:"22px 20px", transition:"border-color .2s" }}
               onMouseEnter={e=>e.currentTarget.style.borderColor="rgba(34,197,94,0.35)"}
@@ -3493,14 +3115,14 @@ function SecurityPage() {
 
         <Section title="Scan Pipeline Architecture">
           <p style={{ marginBottom:18 }}>
-            The following describes the exact path your code takes through the QuantumGuard platform. There are no opaque stages.
+            The following describes the exact path your code takes through the QuantumGuard platform. 
           </p>
           {[
-            { n:1, label:"Browser → API (HTTPS)", body:"Your browser sends the GitHub URL or ZIP payload over TLS 1.3. No plaintext transport at any stage. The JWT bearer token is validated server-side before any processing begins." },
-            { n:2, label:"Repository acquisition", body:"For GitHub URLs, the API calls the GitHub REST API to clone only the default branch at HEAD into a temporary directory created with Python's tempfile.mkdtemp() — a randomly named directory in the OS temp area with 0700 permissions." },
-            { n:3, label:"In-memory AST analysis", body:"Files are parsed in-process using language-specific AST walkers. Cryptographic identifiers (algorithm names, key sizes, import paths, function calls) are matched against a 58-pattern NIST FIPS 203/204/205-aligned signature library. No network calls are made during analysis." },
-            { n:4, label:"Result serialisation", body:"The structured finding list and risk score are serialised to JSON and returned in the HTTP response body. No finding details are written to any database or log. Only metadata — scan count, score, timestamp — is stored, per-user, in Firestore." },
-            { n:5, label:"Temporary directory deletion", body:"The cloned repository directory is deleted via shutil.rmtree() in a finally block, executing even if the scan raises an exception. The temp directory lifetime is bounded to the duration of a single API request." },
+            { n:1, label:"Your browser calls the API", body:"It sends the GitHub address or ZIP file over HTTPS." },
+            { n:2, label:"The code is fetched", body:"For public repositories we download the default branch as an archive from GitHub. Your token, if any, is only sent to GitHub." },
+            { n:3, label:"The code is searched", body:"Python files are parsed. Other languages are matched line by line against rules for known libraries. Your code is never run." },
+            { n:4, label:"The result is returned", body:"Findings go to your browser. For signed-in users we save the target name, score, number of findings and time." },
+            { n:5, label:"The code is deleted", body:"The temporary folder is removed when the request ends, even after an error." },
           ].map(({ n, label, body }) => (
             <div key={n} style={{ display:"flex", gap:16, marginBottom:18 }}>
               <div style={{ width:28, height:28, borderRadius:"50%", background:"rgba(34,197,94,0.12)", border:"1px solid rgba(34,197,94,0.25)", display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0, fontSize:12, fontWeight:800, color:green }}>{n}</div>
@@ -3513,45 +3135,21 @@ function SecurityPage() {
         </Section>
 
         <Section title="Infrastructure Security">
-          <Item>All data in transit is encrypted via HTTPS / TLS 1.3. HSTS is enforced at the edge.</Item>
-          <Item>API is hosted on Render.com with automatic HTTPS certificate management and DDoS mitigation.</Item>
-          <Item>PostgreSQL connections use TLS and parameterised queries throughout — no raw string interpolation in SQL.</Item>
-          <Item>JWT authentication tokens are signed with HS256, expire after 24 hours, and are validated on every request.</Item>
-          <Item>Rate limiting is applied per-IP and per-authenticated-user on all scan endpoints via SlowAPI (token bucket).</Item>
-          <Item>Dependency supply-chain: <code style={{ fontSize:11, background:"rgba(255,255,255,0.05)", padding:"1px 5px", borderRadius:4, color:mid }}>requirements.txt</code> pins every transitive dependency to an exact version hash.</Item>
+          <Item>The website is hosted on Vercel, the API and database on Render, and Google sign-in uses Firebase.</Item>
+          <Item>Database queries use parameters, not text joined into SQL.</Item>
+          <Item>Sessions expire, and changing your password or choosing to sign out everywhere ends all of them.</Item>
+          <Item>Scan and sign-in requests are rate limited.</Item>
+          <Item>Organizations have roles, and security events go to a log that cannot be edited through the app.</Item>
+          <Item>Not available yet: two-step sign-in, single sign-on through your company, and independent security certification.</Item>
         </Section>
 
-        <Section title="Scanner Security">
-          <Item>SSRF protection — repository URLs are validated against an allowlist of <code style={{ fontSize:11, background:"rgba(255,255,255,0.05)", padding:"1px 5px", borderRadius:4, color:mid }}>github.com</code> domains before any HTTP request is made. Redirect following is disabled. RFC 1918 ranges, loopback, and link-local addresses are blocked at the HTTP client.</Item>
-          <Item>ZIP path traversal prevention — archive members are validated before extraction. Absolute paths, backslash sequences, and symlinks pointing outside the extraction root are rejected. Uncompressed size is capped at 512 MB.</Item>
-          <Item>Sandboxed execution — every scan runs in an isolated temporary directory (mode 0700). The directory is deleted in a <code style={{ fontSize:11, background:"rgba(255,255,255,0.05)", padding:"1px 5px", borderRadius:4, color:mid }}>finally</code> block that executes regardless of scan outcome.</Item>
-          <Item>Token scrubbing — GitHub personal access tokens (ghp_*, github_pat_*, ghs_*) are stripped from log lines by a log-filter installed at the root logger level before any log entry is written.</Item>
-          <Item>Repository content is never persisted. The only data written to Firestore is: scan count, aggregate risk score, and timestamp — no code, no findings text, no file paths.</Item>
-        </Section>
-
-        <Section title="Detection Methodology & Benchmarks">
+        <Section title="How accurate is the scanner?">
           <p style={{ marginBottom:16 }}>
-            QuantumGuard's scanner is evaluated against a curated test corpus of 200+ repositories
-            covering Python, JavaScript, Java, Go, Rust, and C/C++. The following metrics reflect
-            performance on that corpus as of the most recent release.
+            It finds uses of cryptography that match its rules. It can miss uses it has no rule for, especially code that picks an algorithm at run time or wraps a library.
+            We have not published an accuracy percentage because we do not yet have an independent test. The labelled samples we use are in the public repository.
           </p>
-          <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))", gap:12, marginBottom:20 }}>
-            {[
-              { label:"True-positive rate", value:"94.1%", note:"Direct cryptographic API calls" },
-              { label:"False-positive rate", value:"< 3%",  note:"Across heuristic detections" },
-              { label:"Pattern coverage",   value:"58",     note:"NIST FIPS 203/204/205-aligned" },
-              { label:"Languages supported",value:"7",      note:"Py · JS · TS · Java · Go · Rust · C" },
-            ].map((m,i)=>(
-              <div key={i} style={{ background:card, border:`1px solid ${bdr}`, borderRadius:12, padding:"16px 18px" }}>
-                <div style={{ fontSize:22, fontWeight:900, color:green, marginBottom:4, letterSpacing:"-.03em" }}>{m.value}</div>
-                <div style={{ fontSize:12, fontWeight:700, color:text, marginBottom:3 }}>{m.label}</div>
-                <div style={{ fontSize:11, color:muted, lineHeight:1.5 }}>{m.note}</div>
-              </div>
-            ))}
-          </div>
-          <Item>Detection confidence scores are computed from three signals: AST match specificity, token proximity to known API boundaries, and usage context (import vs. config vs. string literal).</Item>
-          <Item>NIST alignment: patterns map directly to the classical algorithms deprecated in NIST IR 8547 — RSA, ECC (P-256/384/521), DH, DSA, and symmetric key sizes below 256 bits.</Item>
-          <Item>Heuristic findings (confidence &lt; 90%) are labelled as such and explicitly excluded from the primary risk score to prevent score inflation from uncertain matches.</Item>
+          <Item>Each finding shows a confidence level. Low-confidence findings do not lower the score.</Item>
+          <Item>A score of 100 means no rule matched. It does not prove the code is safe or quantum-safe.</Item>
         </Section>
 
         <Section title="Open Source Auditability">
@@ -3562,9 +3160,8 @@ function SecurityPage() {
               style={{ color:green, textDecoration:"none" }}>github.com/cybersupe/quantumguard</a>.
             You can review exactly what runs against your code before trusting it with any repository.
           </p>
-          <Item>Pattern library source is version-controlled — each pattern has a commit history, linked CVE or NIST reference, and a test fixture.</Item>
-          <Item>The API surface is documented via auto-generated OpenAPI 3.1 at <code style={{ fontSize:11, background:"rgba(255,255,255,0.05)", padding:"1px 5px", borderRadius:4, color:mid }}>/docs</code> — no hidden endpoints.</Item>
-          <Item>Dependency pinning and the full <code style={{ fontSize:11, background:"rgba(255,255,255,0.05)", padding:"1px 5px", borderRadius:4, color:mid }}>requirements.txt</code> are committed to the repository for reproducible builds.</Item>
+          <Item>The API is described at <code style={{ fontSize:12 }}>/docs</code> on the API server.</Item>
+          <Item>Exact dependency versions are listed in the repository.</Item>
         </Section>
 
         <Section title="Responsible Disclosure Policy">
@@ -3576,7 +3173,7 @@ function SecurityPage() {
           <div style={{ background:card, border:`1px solid ${bdr}`, borderRadius:12, padding:"22px 24px", marginBottom:20 }}>
             <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))", gap:18, marginBottom:20 }}>
               {[
-                { icon:"📬", title:"Report", body:"Send a detailed report to security@quantumguard.site. Encrypt sensitive reports with our PGP key (fingerprint available on request)." },
+                { icon:"📬", title:"Report", body:"Send a detailed report to security@quantumguard.site. Please do not include customer data." },
                 { icon:"✉️", title:"Acknowledgement", body:"We will acknowledge receipt within 48 hours and assign an internal tracking ID. You will receive status updates at least every 7 days." },
                 { icon:"🛠️", title:"Remediation", body:"We target a patch within 30 days for critical severity and 90 days for all other severities. We will notify you when the fix is deployed." },
                 { icon:"📣", title:"Disclosure", body:"After the fix is live, we support coordinated public disclosure. We will credit you in the release notes and, where eligible, assist with CVE assignment." },
@@ -3613,7 +3210,7 @@ function DisclaimerPage() {
   const bdr   = "#1e2d40";
   const text  = "#f1f5f9";
   const mid   = "#94a3b8";
-  const muted = "#4b5563";
+  const muted = "#8b98ab";
   const green = "#22c55e";
   const gdim  = "rgba(34,197,94,0.1)";
   const gbdr  = "rgba(34,197,94,0.2)";
@@ -3801,7 +3398,7 @@ function AnimatedDemoCard() {
         <div style={{ display:"flex",alignItems:"center",gap:8 }}>
           <div style={{ width:28,height:28,background:"linear-gradient(135deg,#22c55e,#15803d)",borderRadius:7,display:"flex",alignItems:"center",justifyContent:"center",fontSize:13 }}>⚛</div>
           <div>
-            <div style={{ fontSize:12,fontWeight:700,color:"#f1f5f9" }}>QuantumGuard Live Scan</div>
+            <div style={{ fontSize:12,fontWeight:700,color:"#f1f5f9" }}>Example scan</div>
             <div style={{ fontSize:9,color:"#4b5563",fontFamily:"'DM Mono',monospace" }}>quantumguard.site</div>
           </div>
         </div>
@@ -3899,7 +3496,7 @@ function AnimatedDemoCard() {
       {/* Footer */}
       <div style={{ marginTop:14,paddingTop:12,borderTop:"1px solid rgba(255,255,255,.05)",display:"flex",alignItems:"center",gap:6 }}>
         <span style={{ width:5,height:5,borderRadius:"50%",background:"#22c55e",display:"inline-block",animation:"qg-demo-pulse 2s ease-in-out infinite" }} />
-        <span style={{ fontSize:9,color:"#4b5563",fontFamily:"'DM Mono',monospace" }}>Live scan preview • instant results • quantumguard.site</span>
+        <span style={{ fontSize:9,color:"#4b5563",fontFamily:"'DM Mono',monospace" }}>Illustration with example data</span>
       </div>
 
       <style>{`
@@ -3978,13 +3575,13 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
     { q:"What languages are supported?",
       a:"Python, JavaScript, TypeScript, Java, Go, Rust, C, and C++. Dependency manifests (requirements.txt, package.json, pom.xml, go.mod) are scanned too. Additional language support is on the roadmap." },
     { q:"What counts as one scan?",
-      a:"Each code ZIP, GitHub URL, or TLS domain submission counts as one scan. Multiple findings within a single submission count only once toward your daily limit." },
-    { q:"How does the GitHub Actions CI/CD gate work?",
-      a:"QuantumGuard publishes a GitHub Action that calls the API on every PR. If findings at or above your configured severity threshold are detected, the check fails and the merge is blocked." },
+      a:"Each GitHub or ZIP scan, agility check, unified scan or CBOM export counts as one. TLS checks do not count towards the daily limit." },
+    { q:"How does the CI check work?",
+      a:"Your workflow calls our API and fails the build if the score is below your limit. There is no ready-made action in the GitHub Marketplace yet. The documentation has an example you can copy." },
     { q:"Will you charge me later?",
       a:"Not without asking. If paid plans are introduced they will be optional, and you would have to choose one yourself." },
     { q:"What is a Cryptographic Bill of Materials (CBOM)?",
-      a:"A CBOM is a structured JSON inventory of every cryptographic primitive found in your codebase — algorithm, key size, file, line, and NIST migration recommendation. It follows the CycloneDX schema and is suitable for audits and board reporting." },
+      a:"A CBOM is a machine-readable list of the cryptography found in your code, with file and line. Ours follows CycloneDX 1.6. It lists what our rules matched, so treat it as a starting inventory, not a complete one." },
   ];
 
   const PRICING = !BILLING_ON ? [
@@ -4147,7 +3744,7 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
 
               {/* Micro trust */}
               <div style={{ display:"flex",gap:16,flexWrap:"wrap",alignItems:"center" }}>
-                {["No signup required","Instant results","Built for security teams","Open source AGPL v3"].map(t => (
+                {["No signup required","Free during beta","Open source, AGPL v3"].map(t => (
                   <span key={t} style={{ fontSize:12,color:"#6b7280",display:"flex",alignItems:"center",gap:5 }}>
                     <svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M3 8l3.5 3.5L13 4" stroke="#22c55e" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
                     {t}
@@ -4175,7 +3772,7 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
       <section style={{ background:"#fff",borderTop:"1px solid #e8edf3",borderBottom:"1px solid #e8edf3",padding:"36px 32px" }}>
         <div className="qg-wrap qg-stats-g" style={{ display:"grid",gridTemplateColumns:"repeat(5,1fr)",textAlign:"center",gap:20 }}>
           {[
-            ["50+","Vulnerability patterns"],["8","Languages supported"],["3","Scan modes"],["NIST 2024","FIPS 203/204/205"],["Free","No credit card"],
+            ["8","Languages"],["18","Types of finding"],["CycloneDX 1.6","CBOM export"],["FIPS 203/204/205","Migration targets"],["Free","During beta"],
           ].map(([val,lbl]) => (
             <div key={lbl}>
               <div style={{ fontSize:"1.75rem",fontWeight:900,color:"#22c55e",lineHeight:1,letterSpacing:"-.03em" }}>{val}</div>
@@ -4192,14 +3789,14 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
             <div className="qg-label">What Is QuantumGuard?</div>
             <h2 style={{ fontSize:"clamp(24px,3.2vw,40px)",fontWeight:800,letterSpacing:"-.03em",marginBottom:16 }}>A post-quantum cryptography readiness platform</h2>
             <p style={{ fontSize:16,color:"#475569",maxWidth:660,margin:"0 auto",lineHeight:1.8 }}>
-              QuantumGuard helps developers and security teams find risky cryptography in codebases and TLS configurations before migration becomes urgent. It scans source code across 8 languages, checks your TLS setup, and delivers a prioritised remediation plan aligned with NIST's 2024 post-quantum standards.
+              QuantumGuard helps developers and security teams find risky cryptography in code and TLS settings. It scans source code in 8 languages, checks a domain's TLS setup, and lists what to change first.
             </p>
           </div>
           <div className="qg-g3">
             {[
-              { icon:"🔍", title:"Reads your actual code",   desc:"AST-level analysis — not just keyword search. Detects vulnerable algorithm usage across Python, JS, Java, TypeScript, Go, Rust, C, and C++." },
+              { icon:"🔍", title:"Reads your actual code",   desc:"Python is parsed. JavaScript, TypeScript, Java, Go, Rust, C and C++ are matched against known library calls, line by line." },
               { icon:"📊", title:"Scores your risk",         desc:"Every scan produces a 0–100 Quantum Readiness Score so you know exactly where you stand and what to prioritise." },
-              { icon:"🗺", title:"Tells you what to do",     desc:"Every finding maps to a specific NIST FIPS 203/204/205 replacement with concrete migration guidance — no vague advice." },
+              { icon:"🗺", title:"Tells you what to do",     desc:"Each finding names a replacement: ML-KEM or ML-DSA for quantum-vulnerable public keys, and current algorithms for weak hashes and ciphers." },
             ].map((c,i) => (
               <div key={i} className="qg-card" style={{ padding:"28px 24px" }}>
                 <div style={{ fontSize:30,marginBottom:14 }}>{c.icon}</div>
@@ -4216,14 +3813,14 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
         <div className="qg-wrap">
           <div style={{ textAlign:"center",marginBottom:52 }}>
             <div style={{ fontSize:11,fontWeight:700,letterSpacing:".1em",color:"#22c55e",textTransform:"uppercase",marginBottom:12 }}>Why This Matters</div>
-            <h2 style={{ fontSize:"clamp(24px,3.2vw,40px)",fontWeight:800,letterSpacing:"-.03em",color:"#f1f5f9",marginBottom:14 }}>RSA and ECC protect most systems today. Quantum computers will break them.</h2>
-            <p style={{ fontSize:15,color:"#94a3b8",maxWidth:580,margin:"0 auto",lineHeight:1.8 }}>NIST finalized post-quantum replacements in August 2024. The migration window is open. The time to build your inventory is now — not when Q-Day arrives.</p>
+            <h2 style={{ fontSize:"clamp(24px,3.2vw,40px)",fontWeight:800,letterSpacing:"-.03em",color:"#f1f5f9",marginBottom:14 }}>RSA and ECC protect most systems today. Quantum computers are expected to break them.</h2>
+            <p style={{ fontSize:15,color:"#94a3b8",maxWidth:580,margin:"0 auto",lineHeight:1.8 }}>NIST finalized post-quantum replacements in August 2024. The first step is knowing where you use the old algorithms.</p>
           </div>
           <div className="qg-g3" style={{ marginBottom:40 }}>
             {[
-              { icon:"⚡", col:"#ef4444", title:"Shor's Algorithm",             desc:"A quantum computer can break 2048-bit RSA in hours. Classical computers would need millions of years." },
-              { icon:"🕵️", col:"#f59e0b", title:"Harvest Now, Decrypt Later",  desc:"Adversaries are collecting your encrypted traffic today — to decrypt once quantum hardware is ready. Your 2024 data is already at risk." },
-              { icon:"📅", col:"#22c55e", title:"NIST's 2030 Deprecation",      desc:"RSA and ECC are being deprecated by 2030. Organizations that haven't migrated will face compliance failures and unacceptable exposure." },
+              { icon:"⚡", col:"#ef4444", title:"Shor's Algorithm",             desc:"A large enough quantum computer could break RSA and elliptic-curve cryptography. None exists today, and nobody knows when one will." },
+              { icon:"🕵️", col:"#f59e0b", title:"Harvest Now, Decrypt Later",  desc:"Encrypted traffic captured today could be decrypted later. This matters most for data that must stay secret for many years." },
+              { icon:"📅", col:"#22c55e", title:"NIST's 2030 and 2035 dates",      desc:"NIST IR 8547 deprecates RSA and elliptic-curve algorithms after 2030 and disallows them after 2035 for US federal use." },
             ].map((c,i) => (
               <div key={i} style={{ background:"rgba(255,255,255,.04)",border:`1px solid ${c.col}22`,borderRadius:16,padding:"28px 24px",transition:"all .25s" }}
                 onMouseEnter={e=>{e.currentTarget.style.borderColor=c.col+"44";e.currentTarget.style.background="rgba(255,255,255,.06)";}}
@@ -4237,8 +3834,8 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
           <div style={{ background:"rgba(239,68,68,.08)",border:"1px solid rgba(239,68,68,.22)",borderRadius:14,padding:"22px 26px",display:"flex",gap:14,alignItems:"flex-start" }}>
             <span style={{ fontSize:26,flexShrink:0 }}>⚠️</span>
             <div>
-              <div style={{ fontSize:14,fontWeight:700,color:"#fca5a5",marginBottom:6 }}>The "Harvest Now, Decrypt Later" attack is already happening</div>
-              <div style={{ fontSize:13,color:"#94a3b8",lineHeight:1.75 }}>Nation-state actors are storing encrypted traffic today with the intention of decrypting it when quantum computing becomes feasible. If your encryption is vulnerable now, the data you're protecting today is already at risk. Migration takes years. Start the inventory now.</div>
+              <div style={{ fontSize:14,fontWeight:700,color:"#fca5a5",marginBottom:6 }}>Why start before quantum computers exist</div>
+              <div style={{ fontSize:13,color:"#94a3b8",lineHeight:1.75 }}>If you protect data that must stay secret for ten years or more, traffic recorded today may still matter when quantum computers can read it. Migration takes years, so start with an inventory.</div>
             </div>
           </div>
         </div>
@@ -4251,7 +3848,7 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
             <div>
               <div className="qg-label">The Problem</div>
               <h2 style={{ fontSize:"clamp(24px,3.2vw,38px)",fontWeight:800,letterSpacing:"-.03em",marginBottom:16,lineHeight:1.15 }}>Most teams don't know where their cryptographic risk lives.</h2>
-              <p style={{ fontSize:15,color:"#475569",lineHeight:1.8,marginBottom:20 }}>You know you use RSA somewhere. You know there's TLS somewhere. But which files? Which libraries? Which dependencies? Without a full cryptographic inventory you can't plan a migration — and you can't tell your board what your exposure is.</p>
+              <p style={{ fontSize:15,color:"#475569",lineHeight:1.8,marginBottom:20 }}>You know you use RSA somewhere. You know there's TLS somewhere. But which files? Which libraries? Which dependencies? Without an inventory you cannot plan a migration.</p>
               <div style={{ display:"flex",flexDirection:"column",gap:10 }}>
                 {[
                   "Legacy crypto hidden across large codebases",
@@ -4281,7 +3878,7 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
                 </div>
               ))}
               <div style={{ marginTop:18,padding:"12px 14px",background:"#f0fdf4",border:"1px solid #bbf7d0",borderRadius:10,fontSize:12,color:"#15803d",fontWeight:600 }}>
-                QuantumGuard produces a complete cryptographic inventory for all of these.
+                QuantumGuard gives you a starting inventory.
               </div>
             </div>
           </div>
@@ -4294,16 +3891,16 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
           <div style={{ textAlign:"center",marginBottom:48 }}>
             <div className="qg-label">The Solution</div>
             <h2 style={{ fontSize:"clamp(24px,3.2vw,40px)",fontWeight:800,letterSpacing:"-.03em",marginBottom:14 }}>QuantumGuard gives you visibility before migration.</h2>
-            <p style={{ fontSize:16,color:"#475569",maxWidth:560,margin:"0 auto",lineHeight:1.8 }}>Five capabilities — from raw code analysis to board-ready reports.</p>
+            <p style={{ fontSize:16,color:"#475569",maxWidth:560,margin:"0 auto",lineHeight:1.8 }}>From a repository to a list of what to change.</p>
           </div>
           <div className="qg-g3">
             {[
-              { icon:"🔍", title:"Detect quantum-vulnerable crypto",    desc:"RSA, ECC, DH, DSA, MD5, SHA-1, RC4, DES, and 10+ more — detected at the line level across your entire codebase." },
+              { icon:"🔍", title:"Detect quantum-vulnerable crypto",    desc:"RSA, elliptic curves, Diffie-Hellman, DSA, MD5, SHA-1, RC4, DES and more, with file and line." },
               { icon:"🔐", title:"Analyze TLS configuration",           desc:"Check any domain for TLS version, cipher suite, and certificate. Grades A+ to F with NIST migration guidance." },
               { icon:"📊", title:"Generate Quantum Readiness Score",    desc:"A single 0–100 score combining code crypto, dependency risk, TLS posture, and crypto agility." },
               { icon:"📋", title:"Export CBOM",                         desc:"Cryptographic Bill of Materials in JSON — ready for audits, compliance submissions, and board presentations." },
-              { icon:"🗺", title:"NIST-aligned migration guidance",     desc:"Every finding maps to a specific FIPS 203/204/205 replacement. No ambiguity. No guesswork." },
-              { icon:"⚙", title:"GitHub Actions security gate",        desc:"Block pull requests that introduce vulnerable cryptography. Shift security left into your CI/CD pipeline." },
+              { icon:"🗺", title:"NIST-aligned migration guidance",     desc:"Public-key findings point to ML-KEM (FIPS 203) or ML-DSA (FIPS 204)." },
+              { icon:"⚙", title:"CI security gate",        desc:"Call the scan API from your own pipeline and fail the build on your threshold. The documentation has an example." },
             ].map((c,i) => (
               <div key={i} className="qg-card" style={{ padding:"24px 22px" }}>
                 <div style={{ fontSize:28,marginBottom:12 }}>{c.icon}</div>
@@ -4327,17 +3924,17 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
             {[
               {
                 n:"1", icon:"🔍", title:"Scan",
-                desc:"Paste a GitHub URL or upload a ZIP archive. QuantumGuard performs AST-level analysis across Python, JavaScript, Java, TypeScript, Go, Rust, C, and C++. TLS domains can be checked in parallel.",
+                desc:"Paste a GitHub URL or upload a ZIP archive. QuantumGuard searches Python, JavaScript, TypeScript, Java, Go, Rust, C and C++ files. You can check a domain's TLS separately.",
                 detail:"Supports public and private repos · No installation required · Dependency manifests included"
               },
               {
                 n:"2", icon:"📊", title:"Analyze",
-                desc:"Receive a 0–100 Quantum Readiness Score with severity-ranked findings grouped by file. Each finding includes the algorithm detected, line number, confidence level, and associated NIST control.",
-                detail:"RSA · ECC · DH · DSA · MD5 · SHA-1 · RC4 · DES · 40+ more patterns"
+                desc:"Receive a 0–100 Quantum Readiness Score with severity-ranked findings grouped by file. Each finding includes the algorithm, line number and confidence level.",
+                detail:"RSA · ECC · DH · DSA · MD5 · SHA-1 · RC4 · DES · weak TLS · secrets"
               },
               {
                 n:"3", icon:"🗺", title:"Migrate",
-                desc:"Every finding maps to a specific FIPS 203, 204, or 205 replacement with step-by-step migration guidance. Export a Cryptographic Bill of Materials (CBOM) for audits and board reporting.",
+                desc:"Public-key findings point to ML-KEM (FIPS 203) or ML-DSA (FIPS 204), with a fix guide. Export a Cryptographic Bill of Materials (CBOM) for audits and board reporting.",
                 detail:"ML-KEM (FIPS 203) · ML-DSA (FIPS 204) · SLH-DSA (FIPS 205)"
               },
             ].map((step,i) => (
@@ -4369,12 +3966,12 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
           </div>
           <div className="qg-g3">
             {[
-              { icon:"🔍", badge:"Core",    bc:"#16a34a", bb:"#dcfce7", title:"Crypto Scanner",           desc:"RSA, ECC, DH, DSA, MD5, SHA-1, RC4, DES — detected at the line level across 8 languages using AST parsing.",        tab:"scan"    },
+              { icon:"🔍", badge:"Core",    bc:"#16a34a", bb:"#dcfce7", title:"Crypto Scanner",           desc:"RSA, ECC, DH, DSA, MD5, SHA-1, RC4, DES — matched line by line in 8 languages.",        tab:"scan"    },
               { icon:"🔐", badge:"Free",    bc:"#1d4ed8", bb:"#dbeafe", title:"TLS Analyzer",             desc:"Analyze any domain's TLS version, cipher suite, and certificate. Graded A+ to F with hybrid PQC detection.",         tab:"tls"     },
               { icon:"🔬", badge:"Free",    bc:"#7c3aed", bb:"#ede9fe", title:"Crypto Agility Check",     desc:"Score how configurable your crypto is. Hardcoded = low agility. Parameterized = high agility. Migration readiness.",  tab:"agility" },
               { icon:"🧠", badge:"Unique",  bc:"#b45309", bb:"#fef3c7", title:"Unified Risk Score",       desc:"One 0–100 score combining code, TLS, and agility. One number for leadership reporting.",                             tab:"unified" },
               { icon:"📋", badge:"Export",  bc:"#374151", bb:"#f3f4f6", title:"CBOM Export",              desc:"Cryptographic Bill of Materials in JSON + NIST SP 800-53 compliance report in PDF and CSV.",                         tab:"nist"    },
-              { icon:"📦", badge:"New",     bc:"#0369a1", bb:"#e0f2fe", title:"NIST Migration Guidance",  desc:"Every finding includes a specific FIPS 203/204/205 replacement. No ambiguity, no vendor lock-in.",                   tab:"scan"    },
+              { icon:"📦", badge:"New",     bc:"#0369a1", bb:"#e0f2fe", title:"NIST Migration Guidance",  desc:"Public-key findings point to ML-KEM (FIPS 203) or ML-DSA (FIPS 204).",                   tab:"scan"    },
             ].map((f,i) => (
               <div key={i} className="qg-card" style={{ padding:"28px 24px",cursor:"pointer" }} onClick={() => onGetStarted(f.tab)}>
                 <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:16 }}>
@@ -4403,8 +4000,8 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
           </div>
           <div className="qg-diff-g" style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:20 }}>
             <div style={{ background:"#fafafa",border:"1.5px solid #e2e8f0",borderRadius:14,padding:"24px" }}>
-              <div style={{ fontSize:13,fontWeight:700,color:"#9ca3af",marginBottom:16,textTransform:"uppercase",letterSpacing:".06em" }}>Traditional security scanners</div>
-              {["Find known CVEs in packages","Check for outdated dependencies","Report software vulnerabilities","Don't analyze cryptographic algorithms","Don't measure PQC migration readiness","Don't scan TLS for quantum risk"].map((t,i) => (
+              <div style={{ fontSize:13,fontWeight:700,color:"#9ca3af",marginBottom:16,textTransform:"uppercase",letterSpacing:".06em" }}>Dependency scanners</div>
+              {["Find known CVEs in packages","Check for outdated dependencies","Report software vulnerabilities","Mostly report known CVEs, not algorithm choices","Rarely measure post-quantum readiness","Rarely test TLS for post-quantum key exchange"].map((t,i) => (
                 <div key={i} style={{ display:"flex",gap:8,fontSize:13,color:"#374151",marginBottom:9,lineHeight:1.5,alignItems:"flex-start" }}>
                   <span style={{ color:"#9ca3af",flexShrink:0,marginTop:1 }}>—</span>{t}
                 </div>
@@ -4412,7 +4009,7 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
             </div>
             <div style={{ background:"#f0fdf4",border:"2px solid #bbf7d0",borderRadius:14,padding:"24px" }}>
               <div style={{ fontSize:13,fontWeight:700,color:"#15803d",marginBottom:16,textTransform:"uppercase",letterSpacing:".06em" }}>QuantumGuard</div>
-              {["Finds quantum-vulnerable algorithms at line level","Scans 30+ vulnerable libraries across 6 ecosystems","Grades TLS configuration for quantum readiness","Measures crypto agility — migration difficulty score","Delivers NIST FIPS 203/204/205 fix for every finding","Exports CBOM for audits and board reporting"].map((t,i) => (
+              {["Finds quantum-vulnerable algorithms by file and line","Scans 30+ vulnerable libraries across 6 ecosystems","Grades TLS configuration for quantum readiness","Measures crypto agility — migration difficulty score","Names a replacement for each finding","Exports a CycloneDX CBOM"].map((t,i) => (
                 <div key={i} style={{ display:"flex",gap:8,fontSize:13,color:"#15803d",marginBottom:9,lineHeight:1.5,alignItems:"flex-start" }}>
                   <span style={{ color:"#22c55e",fontWeight:700,flexShrink:0,marginTop:1 }}>✓</span>{t}
                 </div>
@@ -4432,10 +4029,10 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
           <div className="qg-who-g qg-g3">
             {[
               { icon:"👨‍💻", title:"Developers",        desc:"Find and fix quantum-vulnerable crypto during development — before it becomes a production audit issue." },
-              { icon:"🛡",  title:"Security teams",    desc:"Run cryptographic inventories across repositories at scale. Export CBOM for compliance. Track readiness over time." },
+              { icon:"🛡",  title:"Security teams",    desc:"Scan repositories one at a time, export a CBOM for each, and see how scores change." },
               { icon:"🚀",  title:"Startups",           desc:"Build on secure foundations from day one. Catch vulnerable libraries before they're embedded too deeply to migrate." },
-              { icon:"🏢",  title:"Enterprises",        desc:"Assess quantum risk across hundreds of repos. Integrate into CI/CD. Generate executive risk reports." },
-              { icon:"📋",  title:"Compliance teams",  desc:"NIST FIPS 203/204/205 alignment built in. CBOM and NIST SP 800-53 report export for regulatory submissions." },
+              { icon:"🏢",  title:"Enterprises",        desc:"Start with a few important repositories. Organizations, roles and an audit log are available." },
+              { icon:"📋",  title:"Compliance teams",  desc:"Export findings and related NIST SP 800-53 controls as input to your own assessment. We do not certify compliance." },
               { icon:"🔬",  title:"Researchers",        desc:"Open source, fully auditable scanner. Use the API to integrate cryptographic analysis into your research toolchain." },
             ].map((c,i) => (
               <div key={i} className="qg-card" style={{ padding:"24px 20px" }}>
@@ -4457,12 +4054,12 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
           </div>
           <div className="qg-trust-g qg-g3">
             {[
-              { icon:"🔒", title:"Zero data retention",      desc:"Your code is never stored. Every repo is scanned in a temporary directory and deleted immediately — whether the scan succeeds or fails." },
+              { icon:"🔒", title:"Your code is not kept",      desc:"Code is unpacked to a temporary folder and deleted when the scan ends, even if it fails. We keep the target name, score, number of findings and time." },
               { icon:"📖", title:"Fully open source",        desc:"Every line of scanner code is on GitHub under AGPL v3. Read exactly what runs on your repository before you trust it." },
-              { icon:"🧪", title:"Tested on real repos",     desc:"Validated against pycrypto, node-forge, elliptic, and 30+ known-vulnerable libraries. The pycrypto scan scores 0/100 — as it should." },
-              { icon:"🏛", title:"NIST 2024 aligned",        desc:"Every recommendation maps to NIST FIPS 203, 204, or 205 — the official post-quantum standards published August 2024." },
+              { icon:"🧪", title:"Tested in public",     desc:"The rules are checked against labelled code samples on every change. The samples and results are in the public repository." },
+              { icon:"🏛", title:"Based on NIST standards",        desc:"Recommendations follow FIPS 203, 204 and 205 and NIST IR 8547. NIST has not reviewed or endorsed QuantumGuard." },
               { icon:"🛡", title:"Security hardened",        desc:"SSRF protection, ZIP path traversal prevention, token scrubbing in logs, JWT auth, and rate limiting — all in place." },
-              { icon:"⚠", title:"Honest about limitations", desc:"False positives can occur in vendor code — flagged separately and excluded from scores. Repos over 50MB may return partial results." },
+              { icon:"⚠", title:"Honest about limitations", desc:"The scanner misses uses it has no rule for and can report code that is not risky. Repositories over 40 MB compressed are refused, and long scans stop after 60 seconds with a warning." },
             ].map((c,i) => (
               <div key={i} className="qg-card" style={{ padding:"24px 22px" }}>
                 <div style={{ fontSize:28,marginBottom:12 }}>{c.icon}</div>
@@ -4613,11 +4210,11 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
             Run a free scan and see where your<br/><span style={{ color:"#22c55e" }}>cryptographic risk exists.</span>
           </h2>
           <p style={{ color:"#6b7280",fontSize:16,marginBottom:36,lineHeight:1.65 }}>
-            NIST is deprecating RSA and ECC by 2030. Most codebases are already vulnerable. Find out where yours stands — free, no signup, 30 seconds.
+            Paste a public repository and see what our rules find. Free during beta, with no signup.
           </p>
           <div style={{ display:"flex",gap:16,justifyContent:"center",flexWrap:"wrap",marginBottom:20 }}>
             <button className="qg-btn qg-primary" style={{ fontSize:17,padding:"18px 36px" }} onClick={() => onGetStarted("scan")}>
-              🛡 Scan Your Code Before It's Too Late — Free
+              🛡 Scan your code free
             </button>
             <a href="https://github.com/cybersupe/quantumguard" target="_blank" rel="noreferrer" className="qg-btn qg-ghost" style={{ fontSize:16 }}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/></svg>
@@ -4663,7 +4260,7 @@ function Homepage({ onGetStarted, onOpenAuth, onTryDemo }) {
           </div>
           <div style={{ borderTop:"1px solid #1e293b",paddingTop:20,display:"flex",justifyContent:"space-between",flexWrap:"wrap",gap:10,fontSize:12 }}>
             <span>© 2026 Mangsri QuantumGuard LLC. All rights reserved.</span>
-            <span style={{ color:"#374151" }}>NIST FIPS 203 · FIPS 204 · FIPS 205 · AGPL v3 · Zero Data Retention</span>
+            <span style={{ color:"#374151" }}>NIST FIPS 203 · FIPS 204 · FIPS 205 · AGPL v3 </span>
           </div>
         </div>
       </footer>
@@ -4856,7 +4453,7 @@ function BillingPage({ user, plan, onUpgrade, onManageBilling }) {
             <div style={{ background:"rgba(34,197,94,0.04)", border:"1px solid rgba(34,197,94,0.15)", borderRadius:12, padding:"18px 20px" }}>
               <div style={{ fontSize:13, fontWeight:700, color:C.green, marginBottom:12 }}>What you get with Pro — $49/month</div>
               <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))", gap:8 }}>
-                {["✅ Unlimited scans per day","✅ ZIP file & local path scanning","✅ AI-generated fix suggestions","✅ CI/CD GitHub Action integration","✅ API access for automation","✅ Priority email support"].map(f => (
+                {["✅ Unlimited scans per day","✅ ZIP file & local path scanning","✅ Fix guides","✅ CI/CD GitHub Action integration","✅ API access for automation","✅ Priority email support"].map(f => (
                   <div key={f} style={{ fontSize:12, color:C.textMid }}>{f}</div>
                 ))}
               </div>
@@ -4873,7 +4470,7 @@ function BillingPage({ user, plan, onUpgrade, onManageBilling }) {
             <div style={{ fontSize:32, marginBottom:12, textAlign:"center" }}>⚠️</div>
             <div style={{ fontSize:17, fontWeight:700, color:C.text, marginBottom:8, textAlign:"center" }}>Cancel Pro Subscription?</div>
             <div style={{ fontSize:13, color:C.muted, lineHeight:1.7, marginBottom:24, textAlign:"center" }}>
-              You'll lose access to unlimited scans, AI fixes, and API access at the end of your current billing period. Your scan history and reports will remain accessible.
+              You'll lose access to unlimited scans and API access at the end of your current billing period. Your scan history and reports will remain accessible.
             </div>
             <div style={{ display:"flex", gap:12 }}>
               <button onClick={() => setShowCancelModal(false)} style={{ flex:1, padding:"11px", borderRadius:8, background:"transparent", border:`1px solid ${C.panelBorder}`, color:C.textMid, cursor:"pointer", fontSize:13, fontWeight:600 }}>Keep Pro</button>
@@ -4896,7 +4493,21 @@ function AppInner() {
   const [googleUser, setGoogleUser] = useState(null);
   useEffect(() => { onAuthStateChanged(auth, u => setGoogleUser(u)); }, []);
   const user = jwtUser || googleUser;
-  const [active, setActive] = useState("home");
+  const [active, setPage] = useState(() => pageFromPath(window.location.pathname) || "home");
+  const setActive = useCallback((page) => {
+    if (pathForPage(page) !== window.location.pathname) window.history.pushState({}, "", pathForPage(page));
+    setPage(page);
+    window.scrollTo(0, 0);
+  }, []);
+  useEffect(() => {
+    const onBack = () => setPage(pageFromPath(window.location.pathname) || "home");
+    window.addEventListener("popstate", onBack);
+    return () => window.removeEventListener("popstate", onBack);
+  }, []);
+  useEffect(() => {
+    document.title = active === "home" ? titleForPage("home") : `${titleForPage(active)} | QuantumGuard`;
+    document.querySelector('link[rel="canonical"]')?.setAttribute("href", `https://quantumguard.site${pathForPage(active)}`);
+  }, [active]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [authModal, setAuthModal] = useState(null);
   const [plan, setPlan] = useState("free");
@@ -4972,7 +4583,6 @@ function AppInner() {
   const handleLogin = () => setAuthModal("login");
   if (jwtLoading) return (<div style={{ display:"flex",alignItems:"center",justifyContent:"center",height:"100vh",background:C.bg }}><div style={{ textAlign:"center" }}><div style={{ width:40,height:40,borderRadius:10,background:"linear-gradient(135deg,#22c55e,#15803d)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,margin:"0 auto 12px" }}>⚛</div><div style={{ color:C.green,fontSize:13,fontWeight:600 }}>Loading QuantumGuard...</div></div></div>);
   if (active === "home") return (<><Homepage onGetStarted={(tab) => setActive(tab || "scan")} onOpenAuth={setAuthModal} onTryDemo={() => { setRunDemo(r => !r); setActive("scan"); }} />{authModal && <AuthModal mode={authModal} onClose={()=>setAuthModal(null)} onSuccess={()=>setActive("scan")} />}</>);
-  const pageTitle = { scan:"Threat Scanner", agility:"Agility Checker", tls:"TLS Analyzer", history:"Scan History", org:"Organization", migration:"Migration Tracker", dashboard:"Analytics", nist:"NIST Report", docs:"Documentation", team:"Our Team", unified:"Unified Risk", billing:"Billing & Plan" };
   return (
     <>
       <style>{`@keyframes pulse-ring{0%{box-shadow:0 0 0 0 rgba(34,197,94,0.5);}70%{box-shadow:0 0 0 8px rgba(34,197,94,0);}100%{box-shadow:0 0 0 0 rgba(34,197,94,0);}}`}</style>
@@ -4982,10 +4592,10 @@ function AppInner() {
         {sidebarOpen&&<div className="sidebar-overlay open" onClick={()=>setSidebarOpen(false)} />}
         <Sidebar active={active} setActive={setActive} user={user} plan={plan} onLogin={handleLogin} onLogout={handleLogout} onUpgrade={handleUpgrade} onManageBilling={handleManageBilling} open={sidebarOpen} onClose={()=>setSidebarOpen(false)} />
         <div className="main-content" style={{ flex:1, minHeight:"100vh", display:"flex", flexDirection:"column" }}>
-          <TopBar title={pageTitle[active]||active} user={user} onLogin={handleLogin} onLogout={handleLogout} onHamburger={()=>setSidebarOpen(!sidebarOpen)} />
+          <TopBar title={titleForPage(active)} heading={!["privacy","terms","security","disclaimer"].includes(active)} user={user} onLogin={handleLogin} onLogout={handleLogout} onHamburger={()=>setSidebarOpen(!sidebarOpen)} />
           {checkoutBanner==="success" && (
             <div style={{ background:"rgba(34,197,94,0.1)", border:"1px solid rgba(34,197,94,0.3)", padding:"10px 20px", display:"flex", justifyContent:"space-between", alignItems:"center" }}>
-              <span style={{ color:C.green, fontWeight:600, fontSize:13 }}>⚡ Welcome to Pro! Your plan is now active. Enjoy unlimited scans and AI fixes.</span>
+              <span style={{ color:C.green, fontWeight:600, fontSize:13 }}>⚡ Welcome to Pro! Your plan is now active. Enjoy unlimited scans.</span>
               <button onClick={()=>setCheckoutBanner(null)} style={{ background:"transparent", border:"none", color:C.green, cursor:"pointer", fontSize:18 }}>×</button>
             </div>
           )}
@@ -5009,7 +4619,7 @@ function AppInner() {
             {active==="history"   && <HistoryPage user={user} />}
             {active==="org"       && <OrgPage user={user} />}
             {active==="migration" && <MigrationPage user={user} />}
-            {active==="dashboard" && <AnalyticsPage />}
+            {active==="dashboard" && <AnalyticsPage user={user} onSignIn={handleLogin} onScan={()=>setActive("scan")} />}
             {active==="nist"      && <NISTReportPage />}
             {active==="docs"      && <DocsPage />}
             {active==="team"      && <TeamPage />}

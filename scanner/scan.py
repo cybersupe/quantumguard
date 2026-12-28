@@ -15,6 +15,7 @@
 #   PHASE 7  Clean repo detection with explicit message
 # ============================================================
 
+import ast
 import os
 import re
 import time
@@ -581,6 +582,17 @@ def _deduplicate_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]
 # Core file scanner
 # ══════════════════════════════════════════════════════════════
 
+def _docstring_lines(code: str) -> Set[int]:
+    """Lines of Python that are only a string statement: documentation, not use."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return set()
+    return {n for node in ast.walk(tree)
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+            for n in range(node.lineno, node.end_lineno + 1)}
+
+
 def scan_file(filepath: str, display_path: Optional[str] = None) -> List[Dict[str, Any]]:
     """
     Scan a single file for vulnerable crypto patterns.
@@ -650,11 +662,12 @@ def scan_file(filepath: str, display_path: Optional[str] = None) -> List[Dict[st
             ast_lines_map.setdefault(lineno, set()).add(af["vulnerability"])
 
     # ── Regex scan ───────────────────────────────────────────
+    doc_lines = _docstring_lines(code) if ext == ".py" else set()
     for line_no, line in enumerate(lines, start=1):
         if len(line) > MAX_LINE_LENGTH:
             continue
 
-        is_comment = _is_comment_line(line, ext)
+        is_comment = line_no in doc_lines or _is_comment_line(line, ext)
         code_only  = mask_prose(line)
 
         # Get surrounding context for classification
@@ -674,6 +687,10 @@ def scan_file(filepath: str, display_path: Optional[str] = None) -> List[Dict[st
                     continue
                 if not _is_weak_random_in_crypto_context(line):
                     continue
+
+            # Commented-out code is not in use. A secret in a comment is still exposed.
+            if is_comment and vuln_name != "HARDCODED_SECRET":
+                continue
 
             for pattern, name_only in patterns:
                 try:
@@ -960,7 +977,7 @@ def generate_score_explanation(findings: List[Dict[str, Any]], score: int) -> Li
     elif score <= 75:
         explanation.append("ℹ️  Score indicates moderate risk — some algorithms need upgrading.")
     else:
-        explanation.append("✅  Score indicates good quantum posture — continue monitoring NIST PQC updates.")
+        explanation.append("ℹ️  Few known risks matched. This score does not prove the code is quantum-safe.")
 
     return explanation
 
@@ -1108,7 +1125,7 @@ def check_crypto_agility(directory: str) -> Dict[str, Any]:
         "findings":agility_findings,
         "summary":{
             "total_files_with_issues":len({f["file"] for f in agility_findings}),
-            "recommendation":"Excellent crypto agility — easy PQC migration" if agility_score>=90
+            "recommendation":"No hardcoded algorithms matched our Python, JavaScript, TypeScript or Java rules" if not hardcoded
                 else "Move hardcoded algorithms to environment variables before PQC migration",
         },
     }

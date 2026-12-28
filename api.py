@@ -1,5 +1,5 @@
 # ============================================================
-# QuantumGuard — FastAPI Backend v3.0.0
+# QuantumGuard — FastAPI Backend v3.1.0
 # Copyright (c) 2026 Pavansudheer Payyavula / MANGSRI
 # Licensed under AGPL v3 — github.com/cybersupe/quantumguard
 # Standards: NIST FIPS 203, FIPS 204, FIPS 205
@@ -407,7 +407,7 @@ def init_db():
 
             conn.commit()
             cur.close()
-            logger.info("PostgreSQL connected — v3.0.0 tables ready")
+            logger.info("PostgreSQL connected — v3.1.0 tables ready")
         finally:
             db_pool.putconn(conn)
     except Exception as e:
@@ -801,7 +801,7 @@ scan_quota = limiter.shared_limit(daily_quota, scope="scans", key_func=_quota_ke
 app = FastAPI(
     title="QuantumGuard API",
     description="Post-quantum cryptography vulnerability scanner — Mangsri QuantumGuard LLC",
-    version="3.0.0",
+    version="3.1.0",
     docs_url="/docs" if ENVIRONMENT == "development" else None,
     redoc_url=None,
 )
@@ -813,7 +813,7 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 @app.on_event("startup")
 async def startup():
     init_db()
-    logger.info("QuantumGuard API v3.0.0 started")
+    logger.info("QuantumGuard API v3.1.0 started")
 
 
 @app.on_event("shutdown")
@@ -998,7 +998,7 @@ def _read_upload(file: UploadFile) -> bytes:
 
 def _download_github_zip(github_url: str, github_token: Optional[str] = None):
     owner, repo = parse_github_url(github_url)
-    headers = {"User-Agent": "QuantumGuard/3.0.0"}
+    headers = {"User-Agent": "QuantumGuard/3.1.0"}
     if github_token:
         # Private repositories need the API; the token has its own rate limit.
         headers.update(Accept="application/vnd.github+json", Authorization=f"token {github_token}")
@@ -1418,7 +1418,7 @@ def org_audit_log(ctx: dict = Depends(require(Perm.AUDIT_READ)),
 
 @app.get("/")
 def root():
-    return {"message": "QuantumGuard API is running!", "version": "3.0.0",
+    return {"message": "QuantumGuard API is running!", "version": "3.1.0",
             "company": "Mangsri QuantumGuard LLC", "website": "https://quantumguard.site",
             "standards": ["NIST FIPS 203", "NIST FIPS 204", "NIST FIPS 205"],
             "db": "postgresql" if db_pool else "memory"}
@@ -1431,8 +1431,8 @@ def health():
             with db_cursor() as cur:
                 cur.execute("SELECT 1")
         except Exception:
-            return JSONResponse({"status": "unhealthy", "version": "3.0.0", "db": "unreachable"}, status_code=503)
-    return {"status": "healthy", "version": "3.0.0", "tool": "QuantumGuard",
+            return JSONResponse({"status": "unhealthy", "version": "3.1.0", "db": "unreachable"}, status_code=503)
+    return {"status": "healthy", "version": "3.1.0", "tool": "QuantumGuard",
             "db": "postgresql" if db_pool else "memory (no DATABASE_URL set)"}
 
 
@@ -1511,7 +1511,7 @@ def scan_github(request: Request, body: GitScanRequest,
                          len(findings), "github")
             return _finish({
                 "github_url": body.github_url, "repo": f"{owner}/{repo}", **report,
-                "meta": {"tool": "QuantumGuard v3.0.0",
+                "meta": {"tool": "QuantumGuard v3.1.0",
                          "standards": ["NIST FIPS 203", "NIST FIPS 204", "NIST FIPS 205"],
                          "company": "Mangsri QuantumGuard LLC",
                          "website": "https://quantumguard.site"},
@@ -1614,7 +1614,7 @@ def unified_risk(request: Request, body: UnifiedRiskRequest,
             "tls_error":       tls_error,
             "finding_summary": {"total": len(findings), "severity_summary": report["severity_summary"]},
             "top_findings":    report["top_findings"],
-            "meta": {"tool": "QuantumGuard Unified Risk Engine v3.0.0",
+            "meta": {"tool": "QuantumGuard Unified Risk Engine v3.1.0",
                      "company": "Mangsri QuantumGuard LLC"},
         }, stats)
 

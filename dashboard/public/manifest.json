@@ -1,7 +1,7 @@
 {
   "short_name": "QuantumGuard",
-  "name": "QuantumGuard - Quantum Security Scanner",
-  "description": "AI-powered quantum cryptography vulnerability scanner",
+  "name": "QuantumGuard",
+  "description": "Post-quantum cryptography scanner for code and TLS",
   "icons": [
     {
       "src": "favicon.ico",
@@ -11,6 +11,6 @@
   ],
   "start_url": ".",
   "display": "standalone",
-  "theme_color": "#6C63FF",
-  "background_color": "#0a0a0f"
+  "theme_color": "#0a0e1a",
+  "background_color": "#0a0e1a"
 }

@@ -14,8 +14,7 @@
 #   FIX-3  WEAK_RANDOM: removed generic rand() and mt_rand() — these fire
 #           constantly in non-crypto code (e.g. UI animations, test data).
 #           Context gate in scan.py handles this already.
-#   FIX-4  SHA256_SIGNED: removed RS256/ES256/PS256 — these are JWT algorithm
-#           names that appear legitimately in config and docs. Too noisy.
+#   FIX-4  SHA256_SIGNED: a bare RS256/ES256 is too noisy; it is matched only as a chosen algorithm.
 #   FIX-5  Go/Rust/C patterns: removed overly broad patterns that match
 #           variable names containing "key" (e.g. map keys, config keys).
 #   FIX-6  Added SEVERITY_SCORE at bottom (required by scan.py import).
@@ -39,6 +38,18 @@ VULNERABLE_PATTERNS = {
         "severity": "CRITICAL",
         "replacement": "ML-KEM (FIPS 203)",
         "patterns": [
+            r"\bRSA\.construct\s*\(",
+            r"\brsa\.RSA(?:Private|Public)(?:Key|Numbers)\b",
+            r"\brsa\.newkeys\s*\(",
+            r"\bpadding\.(?:OAEP|PSS|PKCS1v15)\s*\(",
+            r"\bRSAKey\.(?:generate|from_private_key\w*)\s*\(",
+            r"\bTYPE_RSA\b",
+            r"['\"]ssh-rsa['\"]",
+            r"(?:KeyPairGenerator|Cipher|KeyFactory|Signature)\.getInstance\s*\(\s*['\"]RSA",
+            r"\brsa\.(?:Encrypt|Decrypt|Sign|Verify)(?:OAEP|PSS|PKCS1v15)\s*\(",
+            r"\bx509\.(?:Parse|Marshal)PKCS1P(?:rivate|ublic)Key\s*\(",
+            r"\bRsa::(?:generate|private_key|public_key|from_)\w*",
+            r"\bPKey::from_rsa\s*\(",
             # Python — PyCryptodome
             r"RSA\.generate\s*\(",
             r"RSA\.import_key\s*\(",
@@ -57,6 +68,7 @@ VULNERABLE_PATTERNS = {
             r"forge\.pki\.rsa\.",
             # Java
             r"KeyPairGenerator\.getInstance\s*\(\s*['\"]RSA['\"]",
+            r"(?:Cipher|KeyFactory)\.getInstance\s*\(\s*['\"]RSA\b",
             r"RSAPublicKeySpec",
             r"RSAPrivateKeySpec",
             # Go
@@ -79,6 +91,14 @@ VULNERABLE_PATTERNS = {
         "severity": "CRITICAL",
         "replacement": "ML-DSA (FIPS 204) for signatures, ML-KEM (FIPS 203) for key exchange",
         "patterns": [
+            r"\bec\.(?:EllipticCurve\w+|derive_private_key|BrainpoolP\w+)",
+            r"\bECKey\.(?:generate|from_\w+)\s*\(",
+            r"Key(?:Factory|Agreement)\.getInstance\s*\(\s*['\"]EC(?:DH|MQV)?['\"]",
+            r"\becdsa\.(?:Sign|Verify)ASN1\s*\(",
+            r"\bx509\.(?:Parse|Marshal)ECPrivateKey\s*\(",
+            r"\bEcKey::(?:generate|from_)\w*",
+            r"\bPKey::from_ec_key\s*\(",
+            r"\b(?:p256|p384|p521|k256)::(?:ecdsa|ecdh|SecretKey|PublicKey)\b",
             # Python — cryptography library
             r"from\s+cryptography\.hazmat\.primitives\.asymmetric\s+import\s+ec\b",
             r"ec\.generate_private_key\s*\(",
@@ -98,7 +118,8 @@ VULNERABLE_PATTERNS = {
             r"brainpool",
             # Specific ECDSA/ECDH references
             r"\bECDSA\b",
-            r"\bECDH\b",
+            r"\bECDH\b(?!\.X25519)",
+            r"\becdh\.P(?:256|384|521)\s*\(",
             # Java
             r"KeyPairGenerator\.getInstance\s*\(\s*['\"]EC['\"]",
             r"ECPublicKeySpec",
@@ -128,6 +149,9 @@ VULNERABLE_PATTERNS = {
         "severity": "HIGH",
         "replacement": "Hybrid X25519MLKEM768 for key exchange (ML-KEM, FIPS 203); ML-DSA (FIPS 204) for signatures",
         "patterns": [
+            r"(?:Key(?:Agreement|Factory)|Signature)\.getInstance\s*\(\s*['\"](?:X25519|X448|XDH|Ed25519|Ed448|EdDSA)['\"]",
+            r"\balgorithms?['\"]?\s*[=:]\s*[\[(]?\s*['\"]EdDSA['\"]",
+            r"\bEVP_PKEY_CTX_new_from_name\s*\([^,]+,\s*['\"](?:X|ED)(?:25519|448)['\"]",
             r"\b(?:X25519|X448|Ed25519|Ed448)(?:PrivateKey|PublicKey)\b",
             r"nacl\.(?:public|signing)\b",
             r"\bed25519\.(?:GenerateKey|Sign|Verify|NewKeyFromSeed)\s*\(",
@@ -145,13 +169,15 @@ VULNERABLE_PATTERNS = {
         "severity": "HIGH",
         "replacement": "ML-KEM (FIPS 203)",
         "patterns": [
+            r"\bdh\.DH(?:Private|Public|Parameter)\w+",
+            r"\bDh::(?:get_|from_|generate)\w*",
             r"\bDHE\b",
             r"DiffieHellman",
             r"from\s+cryptography\.hazmat\.primitives\.asymmetric\s+import\s+dh\b",
             r"dh\.generate_parameters\s*\(",
             r"getDiffieHellman\s*\(",
             r"createDiffieHellman\s*\(",
-            r"KeyPairGenerator\.getInstance\s*\(\s*['\"]DH['\"]",
+            r"Key(?:PairGenerator|Agreement|Factory)\.getInstance\s*\(\s*['\"]DH['\"]",
             r"DHPublicKeySpec",
             r"DHPrivateKeySpec",
             r"javax\.crypto\.interfaces\.DHKey",
@@ -165,22 +191,29 @@ VULNERABLE_PATTERNS = {
         "patterns": [
             r"from\s+Crypto\.PublicKey\s+import\s+DSA",
             r"from\s+cryptography\.hazmat\.primitives\.asymmetric\s+import\s+dsa\b",
-            r"dsa\.generate_private_key\s*\(",
+            r"\bdsa\.generate_private_key\s*\(",
             r"DSAKey",
             r"\bDSS\.",
             r"KeyPairGenerator\.getInstance\s*\(\s*['\"]DSA['\"]",
             r"generateKeyPairSync\s*\(\s*['\"]dsa['\"]",
             r"java\.security\.interfaces\.DSAKey",
-            r"dsa\.GenerateKey\s*\(",
-            r"dsa\.Sign\s*\(",
+            r"\bdsa\.GenerateKey\s*\(",
+            r"\bdsa\.Sign\s*\(",
         ],
     },
 
     # ── MD5 ──────────────────────────────────────────────────
     "MD5": {
         "severity": "MEDIUM",
-        "replacement": "SHA-3-256 or BLAKE3",
+        "replacement": "SHA-256 or SHA3-256",
         "patterns": [
+            r"\bhashlib\.md5\b",
+            r"\bhashlib\.new\s*\(\s*['\"]md5['\"]",
+            r"\bhmac\.new\s*\(.*['\"]md5['\"]",
+            r"\bhashes\.MD5\s*\(",
+            r"\bMD5\.new\s*\(",
+            r"\bMac\.getInstance\s*\(\s*['\"]HmacMD5['\"]",
+            r"\bhmac\.New\s*\(\s*md5\.New\b",
             r"hashlib\.md5\s*\(",
             r"\bMD5\s*\(\s*\)",
             r"\bnew\s+MD5\s*\(",
@@ -202,8 +235,16 @@ VULNERABLE_PATTERNS = {
     # ── SHA-1 ─────────────────────────────────────────────────
     "SHA1": {
         "severity": "MEDIUM",
-        "replacement": "SHA-3-256 or BLAKE3",
+        "replacement": "SHA-256 or SHA3-256",
         "patterns": [
+            r"\bhashlib\.sha1\b",
+            r"\bhashlib\.new\s*\(\s*['\"]sha-?1['\"]",
+            r"\bhmac\.new\s*\(.*['\"]sha-?1['\"]",
+            r"\bhashes\.SHA1\s*\(",
+            r"\bSHA1?\.new\s*\(",
+            r"\bMac\.getInstance\s*\(\s*['\"]HmacSHA-?1['\"]",
+            r"\bhmac\.New\s*\(\s*sha1\.New\b",
+            r"MessageDigest\.getInstance\s*\(\s*['\"]SHA1?['\"]",
             r"hashlib\.sha1\s*\(",
             r"\bSHA1\s*\(\s*\)",
             r"\bnew\s+SHA1\s*\(",
@@ -223,17 +264,15 @@ VULNERABLE_PATTERNS = {
     },
 
     # ── SHA-256 with asymmetric signing ───────────────────────
-    # FIX-4: Removed RS256/ES256/PS256 — these JWT algorithm name strings
-    # appear legitimately in config files and documentation. Too noisy.
-    # Only flag OpenSSL/Java OID-style references which are actual code.
+    # FIX-4: a bare RS256/ES256/PS256 also appears in docs, so only a selected algorithm matches.
     "SHA256_SIGNED": {
         "severity": "MEDIUM",
         "replacement": "ML-DSA (FIPS 204). SHA-256 is fine; the RSA/ECDSA/DSA signature is what quantum computers break",
         "patterns": [
             r"sha256WithRSAEncryption",
-            r"SHA256withRSA",
-            r"SHA256withECDSA",
-            r"SHA256withDSA",
+            r"SHA(?:1|224|256|384|512)with(?:RSA|ECDSA|DSA)\b",
+            # JWT signature algorithms, only where a call or option selects one
+            r"\balgorithms?['\"]?\s*[=:]\s*[\[(]?\s*['\"](?:RS|PS|ES)(?:256|384|512)['\"]",
         ],
     },
 
@@ -242,6 +281,7 @@ VULNERABLE_PATTERNS = {
         "severity": "CRITICAL",
         "replacement": "AES-256-GCM or ChaCha20-Poly1305",
         "patterns": [
+            r"\balgorithms\.ARC4\s*\(",
             r"\bRC4\b",
             r"\bARC4\b",
             r"\barc4\b",
@@ -258,6 +298,7 @@ VULNERABLE_PATTERNS = {
         "severity": "CRITICAL",
         "replacement": "AES-256-GCM or ChaCha20-Poly1305",
         "patterns": [
+            r"\balgorithms\.TripleDES\s*\(",
             r"\b3DES\b",
             r"\bTripleDES\b",
             r"\bDESede\b",
@@ -279,9 +320,11 @@ VULNERABLE_PATTERNS = {
         "severity": "HIGH",
         "replacement": "AES-256-GCM or ChaCha20-Poly1305",
         "patterns": [
+            r"\bmodes\.ECB\s*\(",
+            r"Cipher\.getInstance\s*\(\s*['\"]AES['\"]\s*[,)]",
             r"AES\.MODE_ECB",
             r"DES\.MODE_ECB",
-            r"Cipher\.getInstance\s*\(\s*['\"][^'\"]+/ECB",
+            r"Cipher\.getInstance\s*\(\s*['\"](?!RSA)[^'\"]+/ECB",   # "ECB" is a dummy name in RSA/ECB/...
             r"mode\s*=\s*['\"]?ECB['\"]?",
             r"AES/ECB",
             r"createCipheriv\s*\(\s*['\"]aes-\d+-ecb['\"]",
@@ -293,6 +336,10 @@ VULNERABLE_PATTERNS = {
         "severity": "HIGH",
         "replacement": "TLS 1.3 minimum",
         "patterns": [
+            r"\bssl\.CERT_NONE\b",
+            r"\bTLSVersion\.(?:SSLv3|TLSv1|TLSv1_1)\b",
+            r"\bcheck_hostname\s*=\s*False\b",
+            r"\bssl\._create_unverified_context\b",
             r"ssl\.PROTOCOL_SSLv2\b",
             r"ssl\.PROTOCOL_SSLv3\b",
             r"ssl\.PROTOCOL_TLSv1\b",
@@ -378,7 +425,7 @@ VULNERABLE_PATTERNS = {
     # ── JWT none algorithm ────────────────────────────────────
     "JWT_NONE_ALG": {
         "severity": "CRITICAL",
-        "replacement": "Use RS256 with verified signature; never use algorithm=none",
+        "replacement": "Verify every signature against an explicit list of allowed algorithms; never allow none",
         "patterns": [
             r"algorithm\s*=\s*['\"]none['\"]",
             r"algorithms\s*=\s*\[['\"]none['\"]",
@@ -405,7 +452,7 @@ VULNERABLE_PATTERNS = {
     # ── MD4 ──────────────────────────────────────────────────
     "MD4": {
         "severity": "CRITICAL",
-        "replacement": "SHA-3-256 or BLAKE3",
+        "replacement": "SHA-256 or SHA3-256",
         "patterns": [
             r"\bMD4\b",
             r"\bmd4\b",
@@ -498,7 +545,12 @@ VULNERABLE_PATTERNS = {
     # FIX-5: Removed "unsigned char key[]" — matches any byte array named key.
     "RSA_C": {
         "patterns": [
-            r"RSA_generate_key\s*\(",
+            r"\bmbedtls_rsa_\w+\s*\(",
+            r"\bPEM_(?:read|write)_(?:bio_)?RSA\w*\s*\(",
+            r"\bRSA_(?:sign|verify|new|public_decrypt|private_encrypt)\s*\(",
+            r"\bEVP_PKEY_CTX_new_from_name\s*\([^,]+,\s*['\"]RSA",
+            r"RSA_generate_key(?:_ex)?\s*\(",
+            r"\bEVP_RSA_gen\s*\(",
             r"RSA_public_encrypt\s*\(",
             r"RSA_private_decrypt\s*\(",
             r"EVP_PKEY_RSA\b",
@@ -508,30 +560,50 @@ VULNERABLE_PATTERNS = {
     },
     "ECC_C": {
         "patterns": [
+            r"\bECDH_compute_key\s*\(",
+            r"\bEVP_PKEY_EC\b",
+            r"\bmbedtls_(?:ecdsa|ecdh|ecp)_\w+\s*\(",
+            r"\bEC_KEY_(?:new|generate_key)\s*\(",
+            r"\bEVP_PKEY_CTX_new_from_name\s*\([^,]+,\s*['\"]EC['\"]",
             r"EC_KEY_new_by_curve_name\s*\(",
             r"ECDSA_sign\s*\(",
             r"ECDSA_verify\s*\(",
             r"EC_GROUP_new\s*\(",
+            r"\bEVP_EC_gen\s*\(",
         ],
         "severity": "CRITICAL",
         "replacement": "OpenSSL 3.5+ or liboqs — ML-DSA (FIPS 204)",
     },
+    "DH_C": {
+        "patterns": [r"\bDH_(?:new|generate_key|compute_key|get_2048_256)\s*\(", r"\bEVP_PKEY_DHX?\b"],
+        "severity": "HIGH",
+        "replacement": "OpenSSL 3.5+ or liboqs — ML-KEM (FIPS 203)",
+    },
+    "ECB_MODE_C": {
+        "patterns": [r"\bEVP_\w+_ecb\s*\(", r"\bAES_ecb_encrypt\s*\("],
+        "severity": "HIGH",
+        "replacement": "EVP_aes_256_gcm() from OpenSSL",
+    },
     "MD5_C": {
         "patterns": [
+            r"\bmbedtls_md5\w*\s*\(",
             r"MD5_Init\s*\(",
             r"MD5_Update\s*\(",
             r"MD5_Final\s*\(",
             r"EVP_md5\s*\(\s*\)",
+            r"\bMD5\s*\(\s*\w",
         ],
         "severity": "MEDIUM",
         "replacement": "SHA3_256 from OpenSSL 3.x",
     },
     "SHA1_C": {
         "patterns": [
+            r"\bmbedtls_sha1\w*\s*\(",
             r"SHA1_Init\s*\(",
             r"SHA1_Update\s*\(",
             r"SHA1_Final\s*\(",
             r"EVP_sha1\s*\(\s*\)",
+            r"\bSHA1\s*\(\s*\w",
         ],
         "severity": "MEDIUM",
         "replacement": "EVP_sha3_256() from OpenSSL 3.x",
@@ -557,6 +629,9 @@ VULNERABLE_PATTERNS = {
     },
     "WEAK_SSL_C": {
         "patterns": [
+            r"\bSSL_VERIFY_NONE\b",
+            r"\bTLS1_(?:1_)?VERSION\b",
+            r"\bSSL3_VERSION\b",
             r"SSLv2_method\s*\(\s*\)",
             r"SSLv3_method\s*\(\s*\)",
             r"TLSv1_method\s*\(\s*\)",

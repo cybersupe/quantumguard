@@ -1,6 +1,6 @@
 # QuantumGuard developer guide
 
-Version 3.0.0, branch `v3/security-fixes`. Updated 27 December 2026. Not deployed.
+Live: 3.0.0. In review: 3.1.0 on `v3.1/audit-and-redesign`. Updated 28 December 2026. See also AUDIT-2026-12-28.md, ACCURACY.md and ROADMAP.md.
 
 ## Layout
 
@@ -17,7 +17,10 @@ Version 3.0.0, branch `v3/security-fixes`. Updated 27 December 2026. Not deploye
 | `scanner/tls_analyzer.py` | TLS analysis and post-quantum handshake probe |
 | `scanner/cbom.py` | CycloneDX 1.6 export |
 | `dashboard/` | React UI |
-| `scanner/ast_engine/` | Unused experiment; its parser packages were never installed |
+| `dashboard/src/assessment.js` | The only place that words risk or compliance. Never say safe or compliant |
+| `dashboard/src/routes.js` | Page addresses; keep `public/sitemap.xml` in step |
+| `examples/`, `scripts/build_demo.py` | Sample app and the demo built from it; rerun after changing rules |
+| `tests/accuracy/` | Labelled samples and the accuracy measurement |
 
 ## Run and test
 
@@ -78,8 +81,9 @@ shown once. Send it as `X-API-Key` to the scan endpoints. Keys cannot administer
    Render does not deploy merges by itself at the moment: use Manual Deploy, Deploy latest commit.
 7. Compare `firestore.rules` with the live rules, then deploy them. If browsers can write `plan`,
    anyone can give themselves Pro.
-8. Deploy the backend and the frontend together: the old UI cannot use the new billing endpoints.
-9. Tables are created and upgraded automatically at startup.
+8. Do not set `REACT_APP_API_URL` in Vercel unless the API moves: an old value there broke the site on 28 December.
+9. Deploy the backend and the frontend together: the old UI cannot use the new billing endpoints.
+10. Tables are created and upgraded automatically at startup.
 
 ## Known gaps
 

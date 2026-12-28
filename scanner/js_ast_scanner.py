@@ -83,7 +83,7 @@ RULES = [
         "confidence":     "HIGH",
         "replacement":    "Plan migration to hybrid PQC (ML-KEM FIPS 203)",
         "require_context": False,
-        "regex": r"(?:new\s+NodeRSA\b|RSA\.generate\s*\(|generateKeyPair(?:Sync)?\s*\(\s*['\"]rsa['\"]|crypto\.publicEncrypt\s*\(|crypto\.privateDecrypt\s*\(|forge\.pki\.rsa\.|RSA-OAEP|RSA-PSS)",
+        "regex": r"(?:new\s+NodeRSA\b|RSA\.generate\s*\(|generateKeyPair(?:Sync)?\s*\(\s*['\"]rsa['\"]|crypto\.publicEncrypt\s*\(|crypto\.privateDecrypt\s*\(|forge\.pki\.rsa\.|RSA-OAEP|RSA-PSS|RSASSA-PKCS1|create(?:Sign|Verify)\s*\(\s*['\"]RSA-|\bforge\.pki\.\w*(?:Key|Certificate)\w*\s*\(|generateKeyPair\s*\(\s*['\"](?:RS|PS)\d{3}['\"])",
     },
     # ── ECC ──────────────────────────────────────────────────
     {
@@ -93,7 +93,7 @@ RULES = [
         "confidence":     "HIGH",
         "replacement":    "Plan migration to hybrid PQC (ML-DSA FIPS 204)",
         "require_context": False,
-        "regex": r"(?:createECDH\s*\(|generateKeyPair(?:Sync)?\s*\(\s*['\"]ec['\"]|elliptic\.ec\s*\(|secp256k1|prime256v1|\bECDSA\b|\bECDH\b)",
+        "regex": r"(?:createECDH\s*\(|generateKeyPair(?:Sync)?\s*\(\s*['\"]ec['\"]|elliptic\.ec\s*\(|secp256k1|prime256v1|\bECDSA\b|\bECDH\b|@noble/(?:curves/)?(?:p256|p384|p521|nist|secp256)|generateKeyPair\s*\(\s*['\"]ES\d{3}['\"])",
     },
     # ── Curve25519 / Curve448 family (see ECC_MODERN in patterns.py) ──
     {
@@ -105,6 +105,36 @@ RULES = [
         "require_context": False,
         "regex": r"(?:generateKeyPair(?:Sync)?\s*\(\s*['\"](?:x25519|x448|ed25519|ed448)['\"]|\bnacl\.(?:box|sign)\b|@noble/(?:curves/)?ed25519|\bname\s*:\s*['\"](?:X25519|Ed25519)['\"])",
     },
+    # ── Diffie-Hellman ───────────────────────────────────────
+    {
+        "id":             "JS-DH-001",
+        "vulnerability":  "DH",
+        "severity":       "HIGH",
+        "confidence":     "HIGH",
+        "replacement":    "ML-KEM (FIPS 203)",
+        "require_context": False,
+        "regex": r"(?:\b(?:create|get)DiffieHellman(?:Group)?\s*\(|generateKeyPair(?:Sync)?\s*\(\s*['\"]dh['\"])",
+    },
+    # ── JWT signatures made with RSA or ECDSA ────────────────
+    {
+        "id":             "JS-JWT-002",
+        "vulnerability":  "SHA256_SIGNED",
+        "severity":       "MEDIUM",
+        "confidence":     "HIGH",
+        "replacement":    "ML-DSA (FIPS 204) when your JWT library supports it",
+        "require_context": False,
+        "regex": r"\balgorithms?['\"]?\s*[=:]\s*[\[(]?\s*['\"](?:RS|PS|ES)(?:256|384|512)['\"]",
+    },
+    # ── ECB mode ─────────────────────────────────────────────
+    {
+        "id":             "JS-ECB-001",
+        "vulnerability":  "ECB_MODE",
+        "severity":       "HIGH",
+        "confidence":     "HIGH",
+        "replacement":    "AES-256-GCM or ChaCha20-Poly1305",
+        "require_context": False,
+        "regex": r"(?:create(?:C|Dec)ipheriv\s*\(\s*['\"][\w-]+-ecb['\"]|CryptoJS\.mode\.ECB\b)",
+    },
     # ── MD5 ──────────────────────────────────────────────────
     {
         "id":             "JS-MD5-001",
@@ -113,7 +143,7 @@ RULES = [
         "confidence":     "HIGH",
         "replacement":    "Replace with SHA-256 or SHA-3",
         "require_context": False,
-        "regex": r"(?:createHash\s*\(\s*['\"]md5['\"]|require\s*\(\s*['\"]md5['\"]|\bnew\s+MD5\s*\(|\.md5\s*\()",
+        "regex": r"(?:createHash\s*\(\s*['\"]md5['\"]|require\s*\(\s*['\"]md5['\"]|\bnew\s+MD5\s*\(|\.md5\s*\(|createHmac\s*\(\s*['\"]md5['\"]|\bCryptoJS\.(?:Hmac)?MD5\b)",
     },
     # ── SHA-1 ─────────────────────────────────────────────────
     {
@@ -123,7 +153,7 @@ RULES = [
         "confidence":     "HIGH",
         "replacement":    "Replace with SHA-256 or SHA-3",
         "require_context": False,
-        "regex": r"(?:createHash\s*\(\s*['\"]sha1['\"]|require\s*\(\s*['\"]sha1['\"]|\bnew\s+SHA1\s*\(|\.sha1\s*\()",
+        "regex": r"(?:createHash\s*\(\s*['\"]sha1['\"]|require\s*\(\s*['\"]sha1['\"]|\bnew\s+SHA1\s*\(|\.sha1\s*\(|createHmac\s*\(\s*['\"]sha1['\"]|\bCryptoJS\.(?:Hmac)?SHA1\b|\bdigest\s*\(\s*['\"]SHA-1['\"]|\bhash\s*:\s*['\"]SHA-1['\"])",
     },
     # ── DES ──────────────────────────────────────────────────
     {
@@ -166,7 +196,7 @@ RULES = [
         "confidence":     "HIGH",
         "replacement":    "Use TLS 1.3 minimum; remove rejectUnauthorized:false",
         "require_context": False,
-        "regex": r"(?:rejectUnauthorized\s*:\s*false|secureProtocol\s*:\s*['\"](?:SSLv2|SSLv3|TLSv1)['\"]|minVersion\s*:\s*['\"]TLSv1(?:\.0|\.1)?['\"])",
+        "regex": r"(?:rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED['\"\]]*\s*=\s*['\"]?0|secureProtocol\s*:\s*['\"](?:SSLv2|SSLv3|TLSv1)['\"]|minVersion\s*:\s*['\"]TLSv1(?:\.0|\.1)?['\"])",
     },
     # ── Hardcoded secrets ─────────────────────────────────────
     # FIX-1: Require 16+ char values. Exclude obvious non-secrets.
