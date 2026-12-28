@@ -1,0 +1,21 @@
+rules_version = '2';
+// NOT DEPLOYED. Compare with the live rules in the Firebase console first.
+// Browsers may update their own usage counters but never plan or stripeCustomerId.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owns(uid) { return request.auth != null && request.auth.uid == uid; }
+
+    match /users/{uid} {
+      allow read: if owns(uid);
+      allow create: if owns(uid)
+        && request.resource.data.keys().hasOnly(['scansToday', 'lastScanDate']);
+      allow update: if owns(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['scansToday', 'lastScanDate']);
+    }
+    match /scans/{id} {
+      allow read: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

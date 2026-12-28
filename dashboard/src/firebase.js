@@ -3,7 +3,7 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from "firebase/
 import { getFirestore, doc, getDoc, setDoc, updateDoc, increment } from "firebase/firestore";
 
 const firebaseConfig = {
-  apiKey: "AIzaSyDPAkvvr2d3r1Q1X-d_66mATWuM-odC_uc",
+  apiKey: "AIzaSyDPAkvvr2d3r1Q1X-d_66mATWuM-odC_uc", // nosec: Firebase web keys are public identifiers; access is controlled by firestore.rules
   authDomain: "quantumguard-1deb6.firebaseapp.com",
   projectId: "quantumguard-1deb6",
   storageBucket: "quantumguard-1deb6.firebasestorage.app",
@@ -19,6 +19,9 @@ export const googleProvider = new GoogleAuthProvider();
 export const signInWithGoogle = () => signInWithPopup(auth, googleProvider);
 export const logOut = () => signOut(auth);
 
+// 100 a day during the free beta; the API enforces the real limit
+const DAILY_SCANS = process.env.REACT_APP_BILLING === "on" ? 10 : 100;
+
 export const canUserScan = async (userId) => {
   if (!userId) return { allowed: true };
   try {
@@ -29,7 +32,7 @@ export const canUserScan = async (userId) => {
     if (data.plan === "pro") return { allowed: true };
     const today = new Date().toDateString();
     if (data.lastScanDate !== today) return { allowed: true };
-    return { allowed: (data.scansToday || 0) < 10 };
+    return { allowed: (data.scansToday || 0) < DAILY_SCANS };
   } catch { return { allowed: true }; }
 };
 
@@ -70,7 +73,7 @@ export const getUserProfile = async (userId) => {
       avgScore: data.avgScore || 0,
       totalFindings: data.totalFindings || 0,
       scansToday,
-      remainingToday: Math.max(0, 10 - scansToday),
+      remainingToday: Math.max(0, DAILY_SCANS - scansToday),
     };
-  } catch { return { totalScans: 0, avgScore: 0, totalFindings: 0, scansToday: 0, remainingToday: 10 }; }
+  } catch { return { totalScans: 0, avgScore: 0, totalFindings: 0, scansToday: 0, remainingToday: DAILY_SCANS }; }
 };

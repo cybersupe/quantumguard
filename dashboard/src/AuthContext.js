@@ -8,7 +8,7 @@
 import { createContext, useContext, useState, useEffect, useCallback } from "react";
 
 const AuthContext = createContext(null);
-const API = "https://quantumguard-api.onrender.com";
+const API = process.env.REACT_APP_API_URL || "https://quantumguard-api.onrender.com";
 const TOKEN_KEY = "qg_token";
 
 export function AuthProvider({ children }) {

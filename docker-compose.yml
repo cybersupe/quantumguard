@@ -1,0 +1,35 @@
+# Local evaluation: PostgreSQL, Redis and the API. Copy .env.example to .env first.
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: quantumguard
+      POSTGRES_DB: quantumguard
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U quantumguard"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:8-alpine
+
+  api:
+    build: .
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_started}
+    environment:
+      DATABASE_URL: postgresql://quantumguard:${POSTGRES_PASSWORD}@db:5432/quantumguard
+      RATE_LIMIT_STORAGE_URI: redis://redis:6379/0
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+    ports: ["127.0.0.1:8000:8000"]
+    read_only: true
+    tmpfs: ["/tmp:size=512m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  db:

@@ -19,7 +19,9 @@
 
 import re
 import os
-from typing import List, Dict, Any
+from typing import List, Dict
+
+from scanner.patterns import mask_prose
 
 JS_EXTENSIONS = {".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx"}
 
@@ -81,7 +83,7 @@ RULES = [
         "confidence":     "HIGH",
         "replacement":    "Plan migration to hybrid PQC (ML-KEM FIPS 203)",
         "require_context": False,
-        "regex": r"(?:new\s+NodeRSA\b|RSA\.generate\s*\(|generateKeyPairSync\s*\(\s*['\"]rsa['\"]|crypto\.publicEncrypt\s*\(|crypto\.privateDecrypt\s*\(|forge\.pki\.rsa\.|RSA-OAEP|RSA-PSS)",
+        "regex": r"(?:new\s+NodeRSA\b|RSA\.generate\s*\(|generateKeyPair(?:Sync)?\s*\(\s*['\"]rsa['\"]|crypto\.publicEncrypt\s*\(|crypto\.privateDecrypt\s*\(|forge\.pki\.rsa\.|RSA-OAEP|RSA-PSS)",
     },
     # ── ECC ──────────────────────────────────────────────────
     {
@@ -91,7 +93,17 @@ RULES = [
         "confidence":     "HIGH",
         "replacement":    "Plan migration to hybrid PQC (ML-DSA FIPS 204)",
         "require_context": False,
-        "regex": r"(?:createECDH\s*\(|generateKeyPairSync\s*\(\s*['\"]ec['\"]|elliptic\.ec\s*\(|secp256k1|prime256v1|\bECDSA\b|\bECDH\b)",
+        "regex": r"(?:createECDH\s*\(|generateKeyPair(?:Sync)?\s*\(\s*['\"]ec['\"]|elliptic\.ec\s*\(|secp256k1|prime256v1|\bECDSA\b|\bECDH\b)",
+    },
+    # ── Curve25519 / Curve448 family (see ECC_MODERN in patterns.py) ──
+    {
+        "id":             "JS-ECC-002",
+        "vulnerability":  "ECC_MODERN",
+        "severity":       "HIGH",
+        "confidence":     "HIGH",
+        "replacement":    "Hybrid X25519MLKEM768 for key exchange (FIPS 203); ML-DSA (FIPS 204) for signatures",
+        "require_context": False,
+        "regex": r"(?:generateKeyPair(?:Sync)?\s*\(\s*['\"](?:x25519|x448|ed25519|ed448)['\"]|\bnacl\.(?:box|sign)\b|@noble/(?:curves/)?ed25519|\bname\s*:\s*['\"](?:X25519|Ed25519)['\"])",
     },
     # ── MD5 ──────────────────────────────────────────────────
     {
@@ -232,12 +244,14 @@ def _make_finding(filepath: str, line_no: int, code: str, rule: Dict, is_test: b
     }
 
 
-def scan_js_file(filepath: str) -> List[Dict]:
+def scan_js_file(filepath: str, display_path: str = "") -> List[Dict]:
     findings  = []
+    disk_path = filepath
+    filepath  = display_path or filepath
     test_file = is_test_file(filepath)
 
     try:
-        with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+        with open(disk_path, "r", encoding="utf-8", errors="ignore") as f:
             lines = f.readlines()
     except Exception:
         return []
@@ -262,13 +276,15 @@ def scan_js_file(filepath: str) -> List[Dict]:
         if is_suppressed(line):
             continue
 
+        code_only = mask_prose(line)
         for rule in RULES:
             # Apply context gate if required
             if rule["require_context"] and not is_security_context(line):
                 continue
 
             try:
-                if not re.search(rule["regex"], line, re.IGNORECASE):
+                keep_strings = rule["id"].startswith(("JS-SECRET", "JS-JWT", "JS-TLS"))
+                if not re.search(rule["regex"], line if keep_strings else code_only, re.IGNORECASE):
                     continue
 
                 # Allowlist check for secrets

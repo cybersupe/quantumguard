@@ -294,7 +294,7 @@ VULNERABLE_LIBRARIES = {
         "display_name":    "md5 (npm)",
         "vulnerability":   "MD5",
         "severity":        "HIGH",
-        "reason":          "Pure MD5 implementation. MD5 is broken classically (collisions) and weakened further by Grover's algorithm.",
+        "reason":          "Pure MD5 implementation. MD5 is broken classically (collisions).",
         "affected_versions": "all",
         "safe_version":    None,
         "cves":            [],
@@ -436,7 +436,7 @@ VULNERABLE_LIBRARIES = {
 
     # ── Rust ─────────────────────────────────────────────────
 
-    "rsa": {
+    "rsa@cargo": {
         "display_name":    "rsa (Rust crate)",
         "vulnerability":   "RSA",
         "severity":        "CRITICAL",
@@ -450,11 +450,11 @@ VULNERABLE_LIBRARIES = {
         "ecosystems":      ["cargo"],
     },
 
-    "md5": {
+    "md5@cargo": {
         "display_name":    "md5 (Rust crate)",
         "vulnerability":   "MD5",
         "severity":        "HIGH",
-        "reason":          "MD5 is broken classically and weakened by Grover's algorithm.",
+        "reason":          "MD5 is broken classically.",
         "affected_versions": "all",
         "safe_version":    None,
         "cves":            [],
@@ -497,15 +497,18 @@ VULNERABLE_LIBRARIES = {
 
 # Normalise keys — lowercase, strip spaces, handle both - and _
 _VULN_INDEX = {}
+# A key may carry an "@ecosystem" suffix, because the same name (rsa, md5) exists in several.
 for k, v in VULNERABLE_LIBRARIES.items():
-    normalised = k.lower().replace("-", "").replace("_", "").replace(".", "")
-    _VULN_INDEX[normalised] = (k, v)
+    name = k.split("@cargo")[0]
+    normalised = name.lower().replace("-", "").replace("_", "").replace(".", "")
+    for eco in v["ecosystems"]:
+        _VULN_INDEX[(eco, normalised)] = (name, v)
 
 
-def _lookup(pkg_name: str) -> Optional[tuple]:
+def _lookup(pkg_name: str, ecosystem: str) -> Optional[tuple]:
     """Return (canonical_name, entry) if pkg_name matches a vulnerable library."""
     n = pkg_name.lower().replace("-", "").replace("_", "").replace(".", "")
-    return _VULN_INDEX.get(n)
+    return _VULN_INDEX.get((ecosystem, n))
 
 
 # ============================================================
@@ -721,15 +724,11 @@ def scan_dependencies(directory: str) -> dict:
 
             manifest_findings = []
             for pkg_name, version_str in packages:
-                result = _lookup(pkg_name)
+                result = _lookup(pkg_name, ecosystem)
                 if result is None:
                     continue
 
                 canonical, entry = result
-
-                # Skip if this entry doesn't apply to this ecosystem
-                if ecosystem not in entry.get("ecosystems", []):
-                    continue
 
                 # Skip NONE severity (safe/recommended libraries)
                 if entry["severity"] == "NONE":
@@ -845,10 +844,9 @@ def generate_dependency_summary(result: dict) -> dict:
 
 if __name__ == "__main__":
     import sys
-    import json
 
     target = sys.argv[1] if len(sys.argv) > 1 else "."
-    print(f"\n⚛  QuantumGuard Dependency Scanner v1.0")
+    print("\n⚛  QuantumGuard Dependency Scanner v1.0")
     print(f"   Scanning: {target}\n")
 
     result = scan_dependencies(target)
