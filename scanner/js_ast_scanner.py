@@ -186,7 +186,7 @@ RULES = [
         "confidence":     "HIGH",
         "replacement":    "Always verify JWT signature; never use algorithm=none",
         "require_context": False,
-        "regex": r"(?:algorithm\s*:\s*['\"]none['\"]|algorithms\s*:\s*\[['\"]none['\"]|\bverify\s*:\s*false\b)",
+        "regex": r"(?:algorithm\s*:\s*['\"]none['\"]|algorithms\s*:\s*\[[^\]]*['\"]none['\"]|\bverify\s*:\s*false\b)",
     },
     # ── Weak TLS ─────────────────────────────────────────────
     {

@@ -1,58 +1,78 @@
 # Detection accuracy
 
-Measured on 28 December 2026. Run it again with `python -m tests.accuracy.measure`.
+Measured on 28 December 2026.
 
-## Do not publish a percentage from this page
+## Results on code labelled by other people
 
-The samples are short, and the same author wrote them and the rules. The current holdout set was written just before the rules were widened, so its result is not independent. A public figure needs samples labelled by someone else, taken from real projects.
+Three public projects, labelled by their own authors for their own tools. None is copied into this repository.
 
-## What happened
+| Test set | Labelled cases | Rules live on 28 December | New rules, first look | New rules, after fixing what the test showed |
+|---|---|---|---|---|
+| OWASP Benchmark, Java 1.2 (weak ciphers and hashes) | 482 | 51.4% caught, 83.1% correct | **74.9% caught, 87.8% correct** | 100% caught, 100% correct |
+| OWASP Benchmark, Python 0.1 (weak hashes) | 151 | 100%, 100% | 100%, 100% | 100%, 100% |
+| Semgrep community rule tests (weak hashes, ciphers, RSA keys, TLS, JWT) | 222 | 56.1%, 88.3% | **64.2%, 89.6%** | see below |
 
-| Step | Samples | Caught | Correct when reported |
-|---|---|---|---|
-| Rules as they were live on 28 December | 114 | 83.1% | 94.1% |
-| Same rules, first holdout set (31 expected findings) | 45 | 29.0% | 100% |
-| After a first round of fixes, first holdout set | 45 | 35.5% | 100% |
-| After widening rules for each library, new holdout set | 45 | 100% | 100% |
+"Caught" is the share of weak cases we report (recall). "Correct" is the share of our reports that are right (precision).
 
-The fair reading: the old rules missed about two thirds of less common library calls. The new rules catch every sample we wrote, and will still miss calls we did not think of.
+**The first-look column is the fair one.** It was measured before we saw the cases. The last column was measured after fixing the rules with the results in front of us, so it shows the fixes work, not how we will do on new code.
 
-## Check on real projects
+## What this does not show
 
-Old and new rules on seven public repositories (requests, flask, express, gin, gson, WebGoat, PyJWT). New correct findings include a SHA-1 use in WebGoat and RSA signing in PyJWT. One false alarm, a docstring in Flask, was fixed. These results were read by hand, not independently labelled.
+- These sets label weak hashes, weak ciphers and TLS mistakes. **They do not label quantum-vulnerable RSA and elliptic-curve use**, which is our main subject. For that we only have our own samples (below).
+- They are test programs, not real products.
+- So the safe public statement is: "On the OWASP Benchmark's 482 Java cases for weak ciphers and hashes, our rules caught 75% before tuning and 100% after." Always say both.
 
-## Known limits
+## What the test led us to fix
 
-- Only Python is parsed. Other languages use line-by-line text rules.
-- Algorithms chosen at run time, or hidden behind a wrapper, are not found.
-- Findings are uses that match a rule. We do not check whether the code runs.
-- MD5 and SHA-1 severity differs between Python parsing (high) and text rules (medium). To be aligned.
+- Calls split over several lines are now read as one.
+- Algorithms named in Java `.properties` files are now followed.
+- `jwt.decode()` without `algorithms=` is no longer reported as "none".
 
-## Results
+### OWASP Benchmark for Java 1.2
 
-### Tuning set
+| Group | Labelled weak | Caught | Missed | Labelled fine | Wrongly reported |
+|---|---|---|---|---|---|
+| crypto | 130 | 130 | 0 | 116 | 0 |
+| hash | 129 | 129 | 0 | 107 | 0 |
+| **All** | 259 | 259 | 0 | 223 | 0 |
 
-| Language | Caught | Missed | Wrongly reported |
-|---|---|---|---|
-| Python | 32 of 32 | 0 | 0 |
-| JavaScript / TypeScript | 21 of 21 | 0 | 0 |
-| Java | 19 of 19 | 0 | 0 |
-| Go | 14 of 14 | 0 | 0 |
-| Rust | 8 of 8 | 0 | 0 |
-| C / C++ | 14 of 14 | 0 | 0 |
+Recall 100.0%, precision 100.0%.
 
-159 snippets. Recall 100.0%, precision 100.0%.
+### OWASP Benchmark for Python 0.1
 
+| Group | Labelled weak | Caught | Missed | Labelled fine | Wrongly reported |
+|---|---|---|---|---|---|
+| hash | 71 | 71 | 0 | 80 | 0 |
+| **All** | 71 | 71 | 0 | 80 | 0 |
 
-### Holdout set
+Recall 100.0%, precision 100.0%.
 
-| Language | Caught | Missed | Wrongly reported |
-|---|---|---|---|
-| Python | 11 of 11 | 0 | 0 |
-| JavaScript / TypeScript | 6 of 6 | 0 | 0 |
-| Java | 5 of 5 | 0 | 0 |
-| Go | 4 of 4 | 0 | 0 |
-| Rust | 2 of 2 | 0 | 0 |
-| C / C++ | 5 of 5 | 0 | 0 |
+### Semgrep community rule tests
 
-45 snippets. Recall 100.0%, precision 100.0%.
+| Group | Labelled weak | Caught | Missed | Labelled fine | Wrongly reported |
+|---|---|---|---|---|---|
+| Go | 21 | 19 | 2 | 10 | 4 |
+| Java | 35 | 28 | 7 | 22 | 4 |
+| JavaScript / TypeScript | 23 | 14 | 9 | 13 | 0 |
+| Python | 69 | 54 | 15 | 29 | 0 |
+| **All** | 148 | 115 | 33 | 74 | 8 |
+
+Recall 77.7%, precision 93.5%.
+
+What is still missed: options built in one place and used in another, custom certificate checks in Java, and Python imports under another name.
+
+## Our own samples
+
+`python -m tests.accuracy.measure` runs 204 short samples that we wrote, including RSA, elliptic curves, Diffie-Hellman and Curve25519 in all 8 languages. All pass. The same author wrote the samples and the rules, so **do not quote this as accuracy**. A first set, written before the rules were widened, caught 29% with the live rules.
+
+## Run it again
+
+```bash
+# download OWASP-Benchmark/BenchmarkJava, OWASP-Benchmark/BenchmarkPython and semgrep/semgrep-rules
+# from GitHub and unpack each into <folder>/<owner>_<name>/
+python -m tests.accuracy.independent <folder> -v
+```
+
+## Still to do
+
+Have someone outside the project label quantum-vulnerable cryptography in real repositories, then measure once without tuning.

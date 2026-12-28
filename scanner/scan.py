@@ -593,7 +593,46 @@ def _docstring_lines(code: str) -> Set[int]:
             for n in range(node.lineno, node.end_lineno + 1)}
 
 
-def scan_file(filepath: str, display_path: Optional[str] = None) -> List[Dict[str, Any]]:
+_LOOKUP = re.compile(r"""\bgetProperty\s*\(\s*"([\w.-]+)"\s*(?:,\s*"[^"]*")?\s*\)""")
+
+
+def load_settings(directory: str) -> Dict[str, str]:
+    """Values from .properties files. A key with different values in two files is left out: we cannot
+    tell which one applies."""
+    values: Dict[str, Set[str]] = defaultdict(set)
+    for root, dirs, files in os.walk(directory):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for name in files:
+            path = os.path.join(root, name)
+            if not name.endswith(".properties") or os.path.islink(path) or os.path.getsize(path) > 256 * 1024:
+                continue
+            with open(path, encoding="utf-8", errors="ignore") as handle:
+                for line in handle:
+                    match = re.match(r"\s*([\w.-]+)\s*[=:]\s*(\S[^\r\n]{0,200}?)\s*$", line)
+                    if match:
+                        values[match.group(1)].add(match.group(2))
+    return {key: next(iter(found)) for key, found in values.items() if len(found) == 1}
+
+
+def _named_algorithm(value: str) -> str:
+    """Java source that would select this algorithm, so the ordinary rules can judge it."""
+    call = "MessageDigest" if re.match(r"(?i)^(md\d|sha)", value) else "Cipher"
+    return f'{call}.getInstance("{value}")'
+
+
+def _joined(lines: List[str], index: int) -> str:
+    """This line plus the rest of a call that continues on the next few lines."""
+    text = lines[index]
+    if not text.rstrip().endswith(("(", ",")):
+        return text
+    for extra in lines[index + 1:index + 4]:
+        text = text.rstrip() + " " + extra.strip()
+        if text.count("(") <= text.count(")"):
+            break
+    return text[:MAX_LINE_LENGTH]
+
+
+def scan_file(filepath: str, display_path: Optional[str] = None, settings: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
     """
     Scan a single file for vulnerable crypto patterns.
     Applies all 7 phases per finding.
@@ -668,7 +707,13 @@ def scan_file(filepath: str, display_path: Optional[str] = None) -> List[Dict[st
             continue
 
         is_comment = line_no in doc_lines or _is_comment_line(line, ext)
+        source     = line
+        if settings and ext == ".java":
+            # The setting's value is what runs, not the default written in the code
+            line = _LOOKUP.sub(lambda m: _named_algorithm(settings[m.group(1)]) if m.group(1) in settings else m.group(0), line)
         code_only  = mask_prose(line)
+        whole      = line if is_comment else _joined([line, *lines[line_no:line_no + 3]], 0)
+        whole_only = mask_prose(whole)
 
         # Get surrounding context for classification
         ctx_start = max(0, line_no - 4)
@@ -695,7 +740,10 @@ def scan_file(filepath: str, display_path: Optional[str] = None) -> List[Dict[st
             for pattern, name_only in patterns:
                 try:
                     if not pattern.search(code_only if name_only else line):
-                        continue
+                        # Otherwise only a call that starts here and is finished on a later line
+                        match = whole is not line and pattern.search(whole_only if name_only else whole)
+                        if not match or match.start() >= len(line.rstrip()):
+                            continue
 
                     # Skip if already found by AST
                     if ext == ".py":
@@ -725,7 +773,7 @@ def scan_file(filepath: str, display_path: Optional[str] = None) -> List[Dict[st
                     findings.append({
                         "file":               filepath,
                         "line":               line_no,
-                        "code":               line.strip(),
+                        "code":               source.strip(),
                         "snippet":            f">>> {line_no}: {line}",
                         "vulnerability":      vuln_name,
                         "severity":           severity,
@@ -785,6 +833,7 @@ def scan_directory(directory: str, stats: Optional[Dict[str, Any]] = None) -> Li
     ignore = _load_ignore(directory)
     deadline = time.monotonic() + MAX_SCAN_SECONDS
 
+    settings = load_settings(directory)
     for root, dirs, files in os.walk(directory):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         for file in sorted(files):
@@ -807,7 +856,7 @@ def scan_directory(directory: str, stats: Optional[Dict[str, Any]] = None) -> Li
             if ext in JS_EXTENSIONS:
                 found, target = scan_js_file(path, rel), js_findings
             else:
-                found, target = scan_file(path, rel), all_findings
+                found, target = scan_file(path, rel, settings), all_findings
             if any(canonical_name(f["vulnerability"]).startswith("ECC") for f in found) and uses_ml_kem(path):
                 for f in found:
                     f["near_ml_kem"] = True
