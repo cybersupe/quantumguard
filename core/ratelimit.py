@@ -22,6 +22,13 @@ def client_ip(request: Request) -> str:
     With the default of 0 the header is ignored.
     """
     peer = request.client.host if request.client else "unknown"
+    # Render serves every site through Cloudflare, which sets this header itself and rejects
+    # requests that arrive with a forged one. RENDER is set by the platform.
+    if os.getenv("RENDER"):
+        try:
+            return str(ipaddress.ip_address(request.headers.get("cf-connecting-ip", "").strip()))
+        except ValueError:
+            pass
     hops = int(os.getenv("TRUSTED_PROXY_HOPS", "0"))
     if hops <= 0:
         return peer
