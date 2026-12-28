@@ -74,7 +74,8 @@ shown once. Send it as `X-API-Key` to the scan endpoints. Keys cannot administer
 4. Confirm `STRIPE_WEBHOOK_SECRET`. Subscribe the webhook to `checkout.session.completed` and
    `customer.subscription.updated`, `.deleted` and `.paused`.
 5. Set `FIREBASE_ADMIN_SDK_JSON`; without it Google users cannot use billing.
-6. Set `TRUSTED_PROXY_HOPS` after checking what `X-Forwarded-For` looks like on Render.
+6. On Render the visitor address comes from Cloudflare automatically. Elsewhere set `TRUSTED_PROXY_HOPS`.
+   Render does not deploy merges by itself at the moment: use Manual Deploy, Deploy latest commit.
 7. Compare `firestore.rules` with the live rules, then deploy them. If browsers can write `plan`,
    anyone can give themselves Pro.
 8. Deploy the backend and the frontend together: the old UI cannot use the new billing endpoints.

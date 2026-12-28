@@ -208,6 +208,14 @@ def test_client_ip_trusts_only_our_proxies(monkeypatch):
     assert ratelimit.client_ip(request) == "203.0.113.9"
 
 
+def test_client_ip_on_render_comes_from_cloudflare(monkeypatch):
+    request = types.SimpleNamespace(client=types.SimpleNamespace(host="6.6.6.6"),
+                                    headers={"cf-connecting-ip": "203.0.113.9", "x-forwarded-for": "6.6.6.6"})
+    assert ratelimit.client_ip(request) == "6.6.6.6"
+    monkeypatch.setenv("RENDER", "true")
+    assert ratelimit.client_ip(request) == "203.0.113.9"
+
+
 def test_daily_quota_follows_the_plan(client, monkeypatch):
     monkeypatch.setitem(ratelimit.DAILY_SCANS, "anonymous", 2)
     z = make_zip({"a.py": "x = 1"})

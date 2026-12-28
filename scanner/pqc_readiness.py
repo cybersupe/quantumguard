@@ -4,6 +4,7 @@ Evidence is an identifier or an exact algorithm-name literal in application code
 mention in a comment, in prose, in tests or in vendored code does not count as adoption.
 """
 
+import fnmatch
 import os
 import re
 from typing import Any, Dict, List
@@ -46,7 +47,9 @@ def uses_ml_kem(path: str) -> bool:
 
 
 def assess_pqc_readiness(directory: str, findings: List[Dict[str, Any]]) -> Dict[str, Any]:
-    from scanner.scan import SKIP_DIRS, _is_test_or_docs_path, is_library_file
+    from scanner.scan import SKIP_DIRS, _is_test_or_docs_path, _load_ignore, is_library_file
+
+    ignore = _load_ignore(directory)
 
     evidence: Dict[str, Dict[str, list]] = {f: {"final": [], "draft": []} for f in _FAMILIES}
     parameter_sets: Dict[str, set] = {f: set() for f in _FAMILIES}
@@ -56,7 +59,8 @@ def assess_pqc_readiness(directory: str, findings: List[Dict[str, Any]]) -> Dict
             path = os.path.join(root, name)
             rel = os.path.relpath(path, directory).replace(os.sep, "/")
             if (os.path.splitext(name)[1].lower() not in _EXTENSIONS or os.path.islink(path)
-                    or os.path.getsize(path) > _MAX_BYTES or _is_test_or_docs_path(rel) or is_library_file(rel)):
+                    or os.path.getsize(path) > _MAX_BYTES or _is_test_or_docs_path(rel) or is_library_file(rel)
+                    or any(fnmatch.fnmatch(rel, pattern) for pattern in ignore)):
                 continue
             with open(path, encoding="utf-8", errors="ignore") as handle:
                 for number, line in enumerate(handle, 1):

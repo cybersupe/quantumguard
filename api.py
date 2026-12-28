@@ -142,7 +142,7 @@ logger.addFilter(TokenScrubFilter())
 # ============================================================
 
 MAX_ZIP_SIZE = 10 * 1024 * 1024
-MAX_REPO_ZIP = 15 * 1024 * 1024
+MAX_REPO_ZIP = 40 * 1024 * 1024
 MAX_JSON_BODY = 256 * 1024
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 
@@ -187,7 +187,7 @@ CORS_ORIGINS = [o.strip().rstrip("/") for o in os.getenv(
 FRIENDLY_ERRORS = {
     "Could not download repo":         "We couldn't download that repository. Make sure it's public, or add a GitHub token for private repos.",
     "Repo too large":                  "That repository is too large to scan (max 50MB). Try uploading a ZIP of just the source files.",
-    "Repo ZIP too large":              "That repository ZIP is too large. Try a smaller repo or upload a ZIP of just the relevant files.",
+    "Repo ZIP too large":              "That repository is too large to scan (max 40 MB compressed). Try a smaller repo or upload a ZIP of just the relevant files.",
     "Invalid GitHub URL":              "That doesn't look like a valid GitHub URL. Use: https://github.com/username/repo",
     "Only GitHub URLs allowed":        "Only GitHub URLs are supported.",
     "URL resolves to a private":       "That URL points to an internal address and was blocked for security.",
@@ -967,7 +967,8 @@ def api_errors(where: str):
         raise HTTPException(status_code=400, detail=friendly_error("Invalid ZIP"))
     except requests.RequestException as exc:
         logger.warning("%s: GitHub unreachable: %s", where, type(exc).__name__)
-        raise HTTPException(status_code=502, detail="We could not reach GitHub. Please try again in a moment.")
+        # Not 502: the UI reads that as "our API is starting up" and retries.
+        raise HTTPException(status_code=424, detail="We could not reach GitHub. Please try again in a moment.")
     except Exception as exc:
         raise _server_error(where, exc)
 
@@ -997,19 +998,22 @@ def _read_upload(file: UploadFile) -> bytes:
 
 def _download_github_zip(github_url: str, github_token: Optional[str] = None):
     owner, repo = parse_github_url(github_url)
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "QuantumGuard/3.0.0"}
+    headers = {"User-Agent": "QuantumGuard/3.0.0"}
     if github_token:
-        headers["Authorization"] = f"token {github_token}"
+        # Private repositories need the API; the token has its own rate limit.
+        headers.update(Accept="application/vnd.github+json", Authorization=f"token {github_token}")
+        url = f"https://api.github.com/repos/{owner}/{repo}/zipball"
+    else:
+        # The anonymous API allows 60 calls an hour per address, and cloud hosts share
+        # addresses with other customers. The plain download host has no such limit.
+        url = f"https://codeload.github.com/{owner}/{repo}/zip/HEAD"
 
-    base = f"https://api.github.com/repos/{owner}/{repo}"
-    meta = requests.get(base, headers=headers, timeout=10)
-    if meta.status_code == 200 and meta.json().get("size", 0) > 50000:
-        raise HTTPException(status_code=400, detail="Repo too large")
-
-    # No branch in the URL means GitHub serves the default branch, whatever its name.
     # requests drops the Authorization header when GitHub redirects to its download host.
-    with requests.get(f"{base}/zipball", headers=headers, timeout=30, stream=True) as resp:
+    with requests.get(url, headers=headers, timeout=30, stream=True) as resp:
         if resp.status_code != 200:
+            logger.warning("GitHub download refused: HTTP %s", resp.status_code)
+            if resp.status_code == 429 or resp.headers.get("X-RateLimit-Remaining") == "0":
+                raise HTTPException(status_code=429, detail="GitHub is limiting downloads right now. Please try again later.")
             raise HTTPException(status_code=400, detail="Could not download repo")
         content = bytearray()
         for chunk in resp.iter_content(64 * 1024):

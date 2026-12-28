@@ -80,6 +80,8 @@ def test_ignore_file_is_honoured_and_reported(tmp_path):
     (tmp_path / "rules").mkdir(), (tmp_path / "rules" / "a.py").write_text("RSA.generate(3072)\n")
     stats = {}
     assert scan_directory(str(tmp_path), stats) == [] and stats["files_ignored"] == 1
+    (tmp_path / "rules" / "b.py").write_text("MLKEM768PrivateKey.generate()\n")
+    assert assess_pqc_readiness(str(tmp_path), [])["algorithms"]["ML-KEM"]["evidence"] == []
 
 
 def test_scan_limits_are_reported(tmp_path, monkeypatch):

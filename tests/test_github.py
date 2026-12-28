@@ -12,7 +12,7 @@ BODY = {"github_url": "https://github.com/acme/app", "github_token": "ghp_privat
 
 class Reply:
     def __init__(self, status=200, body=None, content=b""):
-        self.status_code, self._body, self._content = status, body or {}, content
+        self.status_code, self._body, self._content, self.headers = status, body or {}, content, {}
     def json(self): return self._body
     def iter_content(self, size): return (self._content[i:i + size] for i in range(0, len(self._content), size))
     def __enter__(self): return self
@@ -25,7 +25,7 @@ def github(monkeypatch):
 
     def get(url, headers, **kwargs):
         seen.append((url, headers.get("Authorization")))
-        return Reply(content=make_zip(FILES)) if url.endswith("/zipball") else Reply(body={"size": 10})
+        return Reply(content=make_zip(FILES))
     monkeypatch.setattr(api.requests, "get", get)
     return seen
 
@@ -41,8 +41,18 @@ def test_endpoints(client, github, path, keys):
     r = client.post(path, json=BODY)
     assert r.status_code == 200, r.text
     assert keys <= set(r.json()) and "ghp_private" not in r.text and "acme-app-abc123" not in r.text
-    assert github == [("https://api.github.com/repos/acme/app", "token ghp_private"),
-                      ("https://api.github.com/repos/acme/app/zipball", "token ghp_private")]
+    assert github == [("https://api.github.com/repos/acme/app/zipball", "token ghp_private")]
+
+
+def test_public_repos_do_not_use_the_rate_limited_api(client, github):
+    assert client.post("/scan-github", json={"github_url": BODY["github_url"]}).status_code == 200
+    assert github == [("https://codeload.github.com/acme/app/zip/HEAD", None)]
+
+
+def test_github_rate_limit_is_explained(client, monkeypatch):
+    monkeypatch.setattr(api.requests, "get", lambda *a, **k: Reply(429))
+    r = client.post("/scan-github", json=BODY)
+    assert r.status_code == 429 and "GitHub is limiting" in r.json()["detail"]
 
 
 def test_dependency_and_code_are_both_found(client, github):
@@ -57,7 +67,7 @@ def test_unified_risk_reports_a_blocked_domain(client, github):
 
 def test_badge_is_cached(client, github):
     assert client.get("/badge/acme/app").text == client.get("/badge/acme/app").text
-    assert len(github) == 2
+    assert len(github) == 1
 
 
 def test_download_failures_are_explained(client, monkeypatch):
@@ -66,7 +76,7 @@ def test_download_failures_are_explained(client, monkeypatch):
     def down(*a, **k): raise requests.ConnectionError("proxy.internal refused")
     monkeypatch.setattr(api.requests, "get", down)
     r = client.post("/scan-github", json=BODY)
-    assert r.status_code == 502 and "proxy.internal" not in r.text
+    assert r.status_code == 424 and "proxy.internal" not in r.text
 
 
 def test_oversized_download_is_stopped(client, github, monkeypatch):
