@@ -100,7 +100,7 @@ export const posture = (findings = [], complete = true) => {
   if (!findings.length && !complete) return "Nothing matched in the files we could read, and some were not read";
   return findings.length ? "Only low-confidence matches to look at" : "No known risks matched. This is not proof that none exist";
 };
-export const PQC = { supported: "Yes", not_supported: "No", unknown: "Could not tell" };
+export const PQC = { negotiated: "Verified", capable: "Offered, not verified", supported: "Offered, not verified", not_supported: "No", unknown: "Could not tell" };
 
 const CONTROLS = [
   ["SC-12", "Cryptographic key establishment and management", (f) => isQuantum(f)],

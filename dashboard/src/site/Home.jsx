@@ -17,7 +17,7 @@ export function StartScan({ light }) {
   return (<form onSubmit={(e) => { e.preventDefault(); go(`/app/scan?check=domain&target=${encodeURIComponent(target)}`); }} style={{ maxWidth: 520 }}>
     <label htmlFor="domain">Your domain</label>
     <div className="row" style={{ flexWrap: "nowrap" }}><input id="domain" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="example.com" required autoComplete="off" /><button className="btn nowrap">Check TLS</button></div>
-    <p className={`hint ${light ? "quiet" : ""}`}>Shows whether your site already accepts post-quantum key exchange. No account needed.</p>
+    <p className={`hint ${light ? "quiet" : ""}`}>Shows whether a connection to your site uses post-quantum key exchange. No account needed.</p>
   </form>);
 }
 
@@ -33,7 +33,7 @@ export default function Home() {
       <div><h2>Most teams cannot say where their cryptography is</h2><p className="quiet">It sits in old helpers, libraries, certificates and settings. You cannot plan a replacement for something you have not found.</p></div>
       <div className="two ruled">
         <div><h3>Code</h3><p>Finds risky algorithms by file and line in Python, JavaScript, TypeScript, Java, Go, Rust, C and C++.</p></div>
-        <div><h3>Domains</h3><p>Checks TLS version, cipher and certificate, and tests for real whether the server accepts post-quantum key exchange.</p></div>
+        <div><h3>Domains</h3><p>Checks TLS version, cipher and certificate, and completes a connection to see whether it uses post-quantum key exchange.</p></div>
         <div><h3>Dependencies</h3><p>Flags libraries built on algorithms that need replacing.</p></div>
         <div><h3>What is already fine</h3><p>Lists the good cryptography too, so your inventory shows both sides.</p></div>
       </div>

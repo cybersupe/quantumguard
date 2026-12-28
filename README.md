@@ -13,7 +13,7 @@ Large enough quantum computers would break RSA, elliptic-curve and Diffie-Hellma
 
 - **Code:** Python, JavaScript, TypeScript, Java, Go, Rust, C and C++. Each finding has a file, a line, a confidence level and a suggested replacement
 - **Dependencies:** requirements.txt, package.json, go.mod, pom.xml, Cargo.toml and Gemfile
-- **Domains:** TLS version, cipher and certificate, and a real handshake that tests post-quantum key exchange
+- **Domains:** TLS version, cipher and certificate, and whether a completed, authenticated handshake used post-quantum key exchange (told apart from a server that only offers it)
 - **Inventory:** what needs replacing and what is fine, with a CycloneDX 1.6 CBOM export
 - **Migration plan:** tasks with an owner, a date and the number of uses left in the newest scan
 - **Scheduled checks:** daily or weekly, for domains and repositories you prove you control, with alerts

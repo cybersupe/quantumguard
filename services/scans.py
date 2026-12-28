@@ -180,8 +180,13 @@ def inventory(user: dict = Depends(get_current_user)):
         report = row["report"]
         if report["type"] == "tls":
             group, cert = report.get("pqc_group"), report.get("certificate") or {}
-            add(f"{group} key exchange" if group else "Classical TLS key exchange", "approved" if group else "replace_2030" if report["pqc_key_exchange_status"] == "not_supported" else "unknown",
-                "FIPS 203" if group else "", "" if group else "X25519MLKEM768", row, 1, [])
+            status = report["pqc_key_exchange_status"]
+            if status == "negotiated":
+                add(f"{group} key exchange, verified", "approved", "FIPS 203", "", row, 1, [])
+            elif group:             # "capable", or "supported" in reports from before the two were told apart
+                add(f"{group} key exchange, offered but not verified", "unknown", "", "Confirm with a completed connection", row, 1, [])
+            else:
+                add("Classical TLS key exchange", "replace_2030" if status == "not_supported" else "unknown", "", "X25519MLKEM768", row, 1, [])
             if cert.get("public_key"):
                 add(f"Certificate key: {cert['public_key']}", "replace_2030" if cert.get("quantum_vulnerable") else "unknown", "", "ML-DSA when your CA offers it" if cert.get("quantum_vulnerable") else "", row, 1, [])
             continue

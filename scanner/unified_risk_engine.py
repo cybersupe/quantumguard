@@ -254,11 +254,11 @@ def generate_priority_actions(
             })
 
     if tls_result:
-        if not tls_result.get("quantum_safe", False):
+        if not tls_result.get("pqc_handshake_verified", False):
             actions.append({
                 "priority":    "P3",
                 "title":       "Plan post-quantum TLS migration",
-                "description": "TLS is secure today but not post-quantum safe. Monitor hybrid ML-KEM/FIPS 203 TLS adoption.",
+                "description": "We did not complete a post-quantum key exchange with this domain. Enable or confirm hybrid X25519MLKEM768 (FIPS 203).",
                 "timeline":    "Before 2028",
             })
         issues = tls_result.get("issues", [])

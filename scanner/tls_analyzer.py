@@ -1,12 +1,19 @@
-"""TLS endpoint analysis, including real detection of post-quantum key exchange.
+"""TLS endpoint analysis. Post-quantum key exchange is judged in two separate ways:
 
-Python's ssl module reports the cipher suite, which in TLS 1.3 never names the key
-exchange, so looking for "MLKEM" in it can never succeed. Instead we send a ClientHello
-offering only post-quantum groups with no key share. A server that supports one must
-answer with HelloRetryRequest naming the group; a server that does not refuses.
+negotiated     We completed a TLS 1.3 handshake, checked the certificate chain, host name and the server's Finished
+               message, and the ServerHello of that same connection chose a post-quantum group. This is proof for
+               that one connection. It needs OpenSSL 3.5 or later on our side.
+capable        The server only said it wants such a group: it answered our group-only ClientHello with a
+               HelloRetryRequest. Nothing was exchanged, completed or authenticated, so this is a hint, not proof.
+not_supported  It refused every post-quantum group we offered.
+unknown        No clear answer.
+
+None of these says that the server is quantum-safe. The certificate still uses a classical signature, other servers
+behind the same name may differ, and we do not see what happens behind the endpoint.
 """
 
 import datetime
+import functools
 import os
 import socket
 import ssl
@@ -64,23 +71,23 @@ def _read_exact(sock: socket.socket, count: int) -> bytes:
     return data
 
 
-def _selected_group(hello: bytes) -> Optional[int]:
-    """key_share group from a HelloRetryRequest handshake message."""
-    if hello[0] != 2 or hello[6:38] != _HRR_RANDOM:
+def _selected_group(hello: bytes, retry: bool = True) -> Optional[int]:
+    """key_share group from a HelloRetryRequest, or with retry=False from the real ServerHello."""
+    if hello[0] != 2 or (hello[6:38] == _HRR_RANDOM) != retry:
         return None
     position = 39 + hello[38] + 3                 # session id, cipher suite, compression
     end = position + 2 + struct.unpack_from("!H", hello, position)[0]
     position += 2
     while position + 4 <= end:
         kind, length = struct.unpack_from("!HH", hello, position)
-        if kind == 51 and length == 2:
+        if kind == 51 and (length == 2 if retry else length > 4):
             return struct.unpack_from("!H", hello, position + 4)[0]
         position += 4 + length
     return None
 
 
 def probe_pqc_group(sock: socket.socket, host: str) -> Tuple[str, Optional[str]]:
-    """Return ("supported", group) | ("not_supported", None) | ("unknown", None)."""
+    """Return ("capable", group) | ("not_supported", None) | ("unknown", None). Never proof of a handshake."""
     try:
         sock.settimeout(10)
         sock.sendall(_probe_hello(host))
@@ -90,9 +97,91 @@ def probe_pqc_group(sock: socket.socket, host: str) -> Tuple[str, Optional[str]]
             # handshake_failure, protocol_version, illegal_parameter, insufficient_security
             return ("not_supported", None) if payload[1:2] in (b"\x28", b"\x46", b"\x2f", b"\x47") else ("unknown", None)
         group = _selected_group(payload) if kind == 22 else None
-        return ("supported", PQC_GROUPS[group]) if group in PQC_GROUPS else ("unknown", None)
+        return ("capable", PQC_GROUPS[group]) if group in PQC_GROUPS else ("unknown", None)
     except (OSError, EOFError, struct.error, IndexError):
         return "unknown", None
+
+
+def _first_messages(stream: bytes) -> list:
+    """The unencrypted handshake messages at the start of what one side sent."""
+    data, position, messages = b"", 0, []
+    while position + 5 <= len(stream) and stream[position] in (20, 22):
+        length = struct.unpack_from("!H", stream, position + 3)[0]
+        if stream[position] == 22:
+            data += stream[position + 5:position + 5 + length]
+        position += 5 + length
+    while len(data) >= 4 and len(data) >= 4 + (size := int.from_bytes(data[1:4], "big")):
+        messages.append(data[:4 + size])
+        data = data[4 + size:]
+    return messages
+
+
+def _offered(stream: bytes) -> bool:
+    """Did our own ClientHello offer a post-quantum group?"""
+    for hello in _first_messages(stream)[:1]:
+        position = 39 + hello[38]
+        position += 2 + struct.unpack_from("!H", hello, position)[0]        # cipher suites
+        position += 1 + hello[position] + 2                                  # compression, length of extensions
+        while position + 4 <= len(hello):
+            kind, length = struct.unpack_from("!HH", hello, position)
+            if kind == 10:
+                return any(struct.unpack_from("!H", hello, position + 6 + i)[0] in PQC_GROUPS for i in range(0, length - 2, 2))
+            position += 4 + length
+    return False
+
+
+def handshake(sock: socket.socket, host: str, context: ssl.SSLContext) -> Dict[str, Any]:
+    """Complete one authenticated handshake and report what it really used.
+
+    Runs over memory buffers so that we can read the key-exchange group from the ServerHello, which Python does not
+    tell. Raises ssl.SSLError if the certificate, host name or handshake does not check out.
+    """
+    sock.settimeout(10)
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    tls = context.wrap_bio(incoming, outgoing, server_hostname=host)
+    sent, received = b"", b""
+    while True:
+        try:
+            tls.do_handshake()
+            done = True
+        except ssl.SSLWantReadError:
+            done = False
+        except ssl.SSLError:
+            sock.sendall(outgoing.read())
+            raise
+        out = outgoing.read()
+        sent += out
+        sock.sendall(out)
+        if done:
+            break
+        data = sock.recv(16384)
+        if not data:
+            incoming.write_eof()
+        incoming.write(data)
+        received += data
+        if len(received) > 1_000_000:
+            raise ssl.SSLError("handshake too large")
+    group = None
+    if tls.version() == "TLSv1.3":
+        try:
+            found = [_selected_group(m, retry=False) for m in _first_messages(received) if m[0] == 2]
+            group = next((g for g in found if g), None)
+        except (struct.error, IndexError):
+            pass
+    return {"version": tls.version(), "cipher": tls.cipher(), "certificate": tls.getpeercert(binary_form=True),
+            "group": PQC_GROUPS.get(group), "offered": _offered(sent),
+            "authenticated": context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname}
+
+
+@functools.cache
+def can_verify() -> bool:
+    """Can this installation complete a post-quantum handshake itself? (/health says so.)"""
+    outgoing = ssl.MemoryBIO()
+    try:
+        ssl.create_default_context().wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname="example.com").do_handshake()
+    except ssl.SSLError:
+        pass
+    return _offered(outgoing.read())
 
 
 def _certificate(der: bytes) -> Tuple[Dict[str, Any], list]:
@@ -148,12 +237,13 @@ def score_tls(version: str, cipher: str, bits: int, pqc: str) -> Dict[str, Any]:
     else:
         issues.append("Weak or unknown cipher")
     forward_secret = version == "TLSv1.3" or "DHE" in name
-    if pqc == "supported":
-        score += 25; strengths.append("Post-quantum key exchange supported")
+    if pqc == "negotiated":
+        score += 25; strengths.append("Post-quantum key exchange completed in our test connection")
     elif forward_secret:
         score += 10
-        issues.append("Classical key exchange — traffic recorded today could be decrypted later"
-                      if pqc == "not_supported" else "Post-quantum key exchange could not be determined")
+        issues.append({"not_supported": "Classical key exchange — traffic recorded today could be decrypted later",
+                       "capable": "Post-quantum key exchange offered, but not confirmed by a completed connection"}
+                      .get(pqc, "Post-quantum key exchange could not be determined"))
     else:
         issues.append("No forward secrecy detected")
     return {"score": min(100, score), "issues": issues, "strengths": strengths, "forward_secret": forward_secret}
@@ -166,17 +256,20 @@ def grade_tls(score: int, pqc: str, version: str, issues: list) -> Tuple[str, st
     if score < 65: return "C", "#d97706", "Average — improvements recommended"
     if score < 75: return "B", "#f59e0b", "Good — some improvements recommended"
     if version != "TLSv1.3": return "B", "#f59e0b", "Good — TLS 1.3 upgrade recommended"
-    if pqc == "supported": return "A+", "#16a34a", "Excellent — post-quantum key exchange"
-    return "A", "#16a34a", "Strong — modern TLS, not yet post-quantum"
+    if pqc == "negotiated": return "A+", "#16a34a", "Excellent — post-quantum key exchange verified"
+    return "A", "#16a34a", "Strong — modern TLS, post-quantum key exchange not verified"
 
 
 def analyze_domain(domain: str) -> Dict[str, Any]:
     host = normalize_domain(domain)
     try:
         context = ssl.create_default_context()
-        with connect_public(host, 443) as raw, context.wrap_socket(raw, server_hostname=host) as tls:
-            version, cipher, der = tls.version(), tls.cipher(), tls.getpeercert(binary_form=True)
-        if version == "TLSv1.3":
+        with connect_public(host, 443) as raw:
+            seen = handshake(raw, host, context)
+        version, cipher, der = seen["version"], seen["cipher"], seen["certificate"]
+        if seen["group"] and seen["authenticated"]:
+            pqc, group = "negotiated", seen["group"]
+        elif version == "TLSv1.3":
             with connect_public(host, 443) as raw:
                 pqc, group = probe_pqc_group(raw, host)
         else:
@@ -195,30 +288,38 @@ def analyze_domain(domain: str) -> Dict[str, Any]:
     certificate, cert_issues = _certificate(der)
     issues = result["issues"] + cert_issues
     grade, color, description = grade_tls(result["score"], pqc, version, issues)
-    safe = pqc == "supported"
-    if safe:                    advice = "Key exchange is post-quantum. Next: plan ML-DSA certificates as CAs offer them."
+    verified = pqc == "negotiated"
+    if verified:                advice = "Key exchange was post-quantum in our test. Next: check your other servers and internal links, and plan ML-DSA certificates as CAs offer them."
+    elif pqc == "capable":      advice = "Confirm with a completed connection, for example: openssl s_client -connect HOST:443 -groups X25519MLKEM768 (OpenSSL 3.5+)."
     elif version == "TLSv1.3":  advice = "Enable hybrid X25519MLKEM768 key exchange (for example with OpenSSL 3.5+ or your CDN)."
     else:                       advice = "Upgrade to TLS 1.3 first, then enable hybrid X25519MLKEM768 key exchange."
+    if pqc == "capable":
+        why = ("we offered it in a full connection, but the server chose a classical key exchange" if seen["offered"]
+               else "our server's TLS library cannot complete such a connection, so we could not check")
+        capable = f"The server asked for {group} when we offered only post-quantum groups. That shows it is able to, not that connections use it: {why}."
     explanation = {
-        "supported": f"The server supports {group}, so recorded traffic is protected against future decryption.",
+        "negotiated": f"We completed a TLS 1.3 connection with a checked certificate, and it used {group}. That protects the key exchange of such connections "
+                      "against later decryption. Visitors with older browsers still get a classical key exchange, and the certificate's signature is still classical.",
+        "capable": capable if pqc == "capable" else "",
         "not_supported": "The server refused every post-quantum key exchange group we offered.",
         "unknown": "The server gave no clear answer to our post-quantum test. This is not a pass or a fail.",
     }[pqc]
+    classical = "ECDHE / Forward Secrecy" if result["forward_secret"] else "Static RSA"
     return {
         "domain": host, "tls_version": version, "cipher_suite": cipher_name, "cipher_bits": bits,
-        "quantum_safe": safe, "tls_score": result["score"],
+        "tls_score": result["score"],
         "grade": grade, "grade_color": color, "grade_description": description,
-        "pqc_note": None if safe else explanation,
-        "grade_breakdown": {"tls_version_score": {"TLSv1.3": 30, "TLSv1.2": 20}.get(version, 0), "quantum_ready": safe},
+        "pqc_note": None if verified else explanation,
+        "grade_breakdown": {"tls_version_score": {"TLSv1.3": 30, "TLSv1.2": 20}.get(version, 0), "pqc_handshake_verified": verified},
         "labels": [], "strengths": result["strengths"], "issues": issues,
         "certificate": certificate, "has_forward_secrecy": result["forward_secret"],
-        "pqc_key_exchange_status": pqc, "pqc_group": group, "has_pqc_key_exchange": safe,
+        "pqc_key_exchange_status": pqc, "pqc_group": group, "pqc_handshake_verified": verified,
+        "pqc_tested_by": "completed handshake" if verified else "HelloRetryRequest only" if pqc == "capable" else "group offer",
         "rsa_key_exchange": not result["forward_secret"],
         "authentication_note": f"Certificate key: {certificate['public_key']}. Quantum-vulnerable signatures matter "
                                "once a quantum computer exists; unlike key exchange, they cannot be attacked retroactively."
                                if certificate["quantum_vulnerable"] else f"Certificate key: {certificate['public_key']}.",
         "quantum_explanation": explanation, "nist_recommendation": advice,
         "nist_standard": "ML-KEM — NIST FIPS 203",
-        "key_exchange": f"{group} (post-quantum)" if safe else
-                        "ECDHE / Forward Secrecy" if result["forward_secret"] else "Static RSA",
+        "key_exchange": f"{group} (hybrid post-quantum)" if verified else classical,
     }

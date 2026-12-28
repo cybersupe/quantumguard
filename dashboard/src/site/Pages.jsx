@@ -8,7 +8,7 @@ const Page = ({ title, lead, children }) => <div className="page"><div className
 const READY = [
   ["Code scanning", "GitHub repositories and ZIP files, in 8 languages. Findings by file and line with a confidence level."],
   ["Dependency check", "Package files for Python, Node.js, Java, Go, Rust and Ruby."],
-  ["TLS and certificate check", "Protocol, cipher, certificate expiry, and a real test for post-quantum key exchange."],
+  ["TLS and certificate check", "Protocol, cipher, certificate expiry, and whether a completed connection used post-quantum key exchange or the server only offers it."],
   ["Post-quantum readiness", "Finds ML-KEM, ML-DSA and SLH-DSA, and tells final versions from drafts such as Kyber."],
   ["Cryptographic inventory", "Every algorithm in your newest scans: what to replace, and what is fine."],
   ["CBOM export", "A cryptography bill of materials in CycloneDX 1.6."],

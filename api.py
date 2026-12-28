@@ -71,7 +71,7 @@ from core.migrations import migrate
 from scanner.fix_templates import fix_template
 from scanner.inventory import accepted_algorithms
 from scanner.pqc_readiness import assess_pqc_readiness
-from scanner.tls_analyzer import analyze_domain as _analyze_tls_domain, TLSCheckError
+from scanner.tls_analyzer import analyze_domain as _analyze_tls_domain, TLSCheckError, can_verify
 from scanner.dependency_scanner import (
     scan_dependencies,
     generate_dependency_score_explanation,
@@ -1494,7 +1494,8 @@ def health():
             _db_seen = 0.0
             return JSONResponse({"status": "unhealthy", "version": "4.0.0", "db": "unreachable"}, status_code=503)
     return {"status": "healthy", "version": "4.0.0", "tool": "QuantumGuard",
-            "db": "postgresql" if db_pool else "memory (no DATABASE_URL set)"}
+            "db": "postgresql" if db_pool else "memory (no DATABASE_URL set)",
+            "pqc_handshake_check": "available" if can_verify() else "unavailable: needs OpenSSL 3.5 or later"}
 
 
 def _code_report(root_dir: str, findings: list, start: float, stats: dict) -> dict:

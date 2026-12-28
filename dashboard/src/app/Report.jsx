@@ -48,6 +48,7 @@ export function TlsReport({ score, report: r }) {
   const cert = r.certificate || {};
   return (<>
     <Figures items={[["Grade", r.grade, r.grade_description?.replace(" — ", ", ").toLowerCase()], ["Post-quantum key exchange", PQC[r.pqc_key_exchange_status], r.pqc_group], ["TLS version", r.tls_version?.replace("TLSv", "")], ["Certificate", cert.days_until_expiry != null ? `${cert.days_until_expiry} days` : "Unknown", "until it expires"]]} />
+    {r.pqc_key_exchange_status === "supported" && <div className="note warn"><p>This is an older report. It shows that the server offered post-quantum key exchange, not that a connection used it. Check the domain again for a verified answer.</p></div>}
     <p>{r.quantum_explanation}</p>
     <section><h2>What to do next</h2><p>{r.nist_recommendation}</p>{r.issues?.length > 0 && <ul>{r.issues.map((t) => <li key={t}>{t.replace(" — ", ": ")}</li>)}</ul>}</section>
     <section><h2>Details</h2><table className="table"><tbody>{[["Score", `${score} out of 100`], ["Cipher", `${r.cipher_suite}, ${r.cipher_bits} bit`], ["Key exchange", r.key_exchange], ["Certificate key", cert.public_key], ["Issued by", cert.issuer_cn], ["Expires", cert.cert_expires && day(cert.cert_expires)], ["Good", r.strengths?.map((t) => t.replace(" — ", ", ")).join("; ")]].filter(([, v]) => v).map(([k, v]) => <tr key={k}><td className="strong">{k}</td><td>{v}</td></tr>)}</tbody></table></section>

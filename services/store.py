@@ -48,14 +48,18 @@ def code_report(report: dict, accepted: Optional[list] = None) -> dict:
 
 def tls_report(result: dict) -> dict:
     keep = ("domain", "tls_version", "cipher_suite", "cipher_bits", "grade", "grade_description", "pqc_key_exchange_status",
-            "pqc_group", "issues", "strengths", "certificate", "nist_recommendation", "quantum_explanation", "key_exchange")
+            "pqc_group", "issues", "strengths", "certificate", "nist_recommendation", "quantum_explanation", "key_exchange",
+            "pqc_handshake_verified", "pqc_tested_by")
     return {"type": "tls", "rules": RULES_VERSION, **{k: result.get(k) for k in keep}}
 
 
 def compare(old: dict, new: dict) -> dict[str, Any]:
     if old.get("type") == "tls":
         fields = {"grade": "Grade", "tls_version": "TLS version", "cipher_suite": "Cipher", "pqc_key_exchange_status": "Post-quantum key exchange"}
-        changes = [{"field": label, "before": old.get(k), "after": new.get(k)} for k, label in fields.items() if old.get(k) != new.get(k)]
+        changes = [{"field": label, "before": old.get(k), "after": new.get(k)} for k, label in fields.items() if old.get(k) != new.get(k)
+                   # Older reports called both a verified and an offered key exchange "supported": not a change on the server
+                   and not (k == "pqc_key_exchange_status" and old.get(k) == "supported" and new.get(k) in ("capable", "negotiated"))
+                   and not (k == "grade" and old.get("pqc_key_exchange_status") == "supported" and {old.get(k), new.get(k)} == {"A", "A+"})]
         return {"type": "tls", "changes": changes}
     before, after = ({f["id"]: f for f in r.get("findings", [])} for r in (old, new))
     seen_before, seen_after = _reader(old, new), _reader(new, old)
