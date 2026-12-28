@@ -21,6 +21,7 @@ import re
 import os
 from typing import List, Dict
 
+from scanner.lines import pieces
 from scanner.patterns import mask_prose
 
 JS_EXTENSIONS = {".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx"}
@@ -43,7 +44,6 @@ SECURITY_KEYWORDS = [
     "salt", "iv", "session", "otp", "csrf",
 ]
 
-MAX_LINE_LENGTH = 500
 
 # Suppression markers — skip lines with these comments
 SUPPRESSION_MARKERS = ["// nosec", "// noqa", "/* nosec */", "/* noqa */"]
@@ -280,20 +280,13 @@ def scan_js_file(filepath: str, display_path: str = "") -> List[Dict]:
     filepath  = display_path or filepath
     test_file = is_test_file(filepath)
 
-    try:
-        with open(disk_path, "r", encoding="utf-8", errors="ignore") as f:
-            lines = f.readlines()
-    except Exception:
-        return []
+    with open(disk_path, "r", encoding="utf-8", errors="ignore") as f:      # the caller reports a failure
+        lines = f.readlines()
 
     seen = set()  # (line_no, vulnerability) — deduplicate
 
-    for line_no, line in enumerate(lines, start=1):
-        # Skip minified / very long lines
-        if len(line) > MAX_LINE_LENGTH:
-            continue
-
-        stripped = line.strip()
+    for line_no, line, full in ((n, part, text) for n, text in enumerate(lines, start=1) for part in pieces(text)):
+        stripped = full.strip()
 
         # FIX-4: Skip comment lines (single-line and block comment lines)
         if (stripped.startswith("//") or
@@ -303,7 +296,7 @@ def scan_js_file(filepath: str, display_path: str = "") -> List[Dict]:
             continue
 
         # FIX-3: Skip suppressed lines
-        if is_suppressed(line):
+        if is_suppressed(full):
             continue
 
         code_only = mask_prose(line)

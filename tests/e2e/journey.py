@@ -10,6 +10,7 @@ import re
 import sys
 import uuid
 
+import psycopg2
 from playwright.sync_api import expect, sync_playwright
 
 SITE, SHOTS = "http://127.0.0.1:3999", sys.argv[1] if len(sys.argv) > 1 else "/tmp/shots"
@@ -97,6 +98,13 @@ with sync_playwright() as p:
     page.wait_for_url("**/app/plan")
     check("returns to the page asked for", True)
     page.get_by_role("link", name="Create an organization").click()
+    expect(page.get_by_text("needs a confirmed e-mail address")).to_be_visible()
+    check("unconfirmed people cannot create an organization", page.get_by_role("button", name="Create organization").count() == 0)
+    page.screenshot(path=f"{SHOTS}/unconfirmed.png", full_page=True)
+    db = psycopg2.connect(os.environ["DATABASE_URL"])
+    with db, db.cursor() as cur:                       # stands in for the link in the e-mail, which tests/test_platform.py covers
+        cur.execute("UPDATE users SET email_verified_at = NOW() WHERE email = %s", (email,))
+    page.reload()
     page.get_by_label("Name").fill("E2E Ltd")
     page.get_by_role("button", name="Create organization").click()
     expect(page.get_by_role("heading", name="E2E Ltd")).to_be_visible()
@@ -116,7 +124,8 @@ with sync_playwright() as p:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as z:
         z.writestr("shop/a.py", "k = RSA.generate(3072)\nh = hashlib.md5(x)\nc = AESGCM(key)\n")
-    page.get_by_label("ZIP file").set_input_files({"name": "shop.zip", "mimeType": "application/zip", "buffer": buffer.getvalue()})
+    first = buffer.getvalue()
+    page.get_by_label("ZIP file").set_input_files({"name": "shop.zip", "mimeType": "application/zip", "buffer": first})
     page.get_by_label("I own this").check()
     page.get_by_role("button", name="Start scan").click()
     page.wait_for_url(re.compile(r"/app/scans/[0-9a-f-]+$"))
@@ -136,6 +145,39 @@ with sync_playwright() as p:
     page.reload()
     expect(page.get_by_label("Status of RSA")).to_have_value("in_progress")
     page.screenshot(path=f"{SHOTS}/plan.png", full_page=True)
+    # a second scan that cannot read everything must not look like progress
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("shop/a.py", "k = RSA.generate(3072)\nh = hashlib.md5(x)\n" + "\n" * (1024 * 1024))
+        z.writestr("shop/b.py", "x = 1\n")
+    page.goto(SITE + "/app/scan?check=zip")
+    page.get_by_label("ZIP file").set_input_files({"name": "shop.zip", "mimeType": "application/zip", "buffer": buffer.getvalue()})
+    page.get_by_label("I own this").check()
+    page.get_by_role("button", name="Start scan").click()
+    page.wait_for_url(re.compile(r"/app/scans/[0-9a-f-]+$"))
+    expect(page.get_by_text("This scan is not complete.")).to_be_visible()
+    page.get_by_text("Files not read or only partly read").click()
+    check("names the file that was not read", "a.py: larger than 1 MB" in page.inner_text("main"))
+    check("the score is shown as a limit", "At most 100" in page.inner_text("main"))
+    check("does not call it clean", "not proof that none exist" not in page.inner_text("main"))
+    page.screenshot(path=f"{SHOTS}/partial.png", full_page=True)
+    page.get_by_label("Compare with").select_option(index=1)
+    expect(page.get_by_role("heading", name="Not compared")).to_be_visible()
+    page.screenshot(path=f"{SHOTS}/not-compared.png", full_page=True)
+    page.goto(SITE + "/app/plan")
+    expect(page.get_by_text("Partial scan").first).to_be_visible()
+    page.goto(SITE + "/app/inventory")
+    expect(page.get_by_text("did not cover everything in: shop.zip")).to_be_visible()
+    other = tab()
+    other.goto(SITE + "/verify-email#token=" + "x" * 43)
+    expect(other.get_by_role("link", name="Sign in").last).to_be_visible()
+    expect(other.get_by_text("Nothing will happen")).to_be_visible()
+    check("the token leaves the address bar", "token" not in other.url)
+    page.goto(SITE + "/app/scan?check=zip")
+    page.get_by_label("ZIP file").set_input_files({"name": "shop.zip", "mimeType": "application/zip", "buffer": first})
+    page.get_by_label("I own this").check()
+    page.get_by_role("button", name="Start scan").click()
+    page.wait_for_url(re.compile(r"/app/scans/[0-9a-f-]+$"))
     page.goto(SITE + "/app/inventory")
     page.get_by_role("button", name="Where").first.click()
     page.screenshot(path=f"{SHOTS}/inventory.png", full_page=True)

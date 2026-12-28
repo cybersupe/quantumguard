@@ -237,7 +237,7 @@ class BlockingPool(ThreadedConnectionPool):
     def __init__(self, minconn, maxconn, **kwargs):
         super().__init__(minconn, maxconn, **kwargs)
         self._slots = threading.BoundedSemaphore(maxconn)
-        self._used: dict[int, float] = {}        # when each connection was last handed back
+        self._last_used: dict[int, float] = {}        # when each connection was last handed back
 
     def getconn(self, key=None):
         if not self._slots.acquire(timeout=10):
@@ -254,7 +254,7 @@ class BlockingPool(ThreadedConnectionPool):
 
     def _alive(self, conn) -> bool:
         """Databases that sleep when idle drop our connections. Check one before reusing it after a pause."""
-        if time.monotonic() - self._used.get(id(conn), time.monotonic()) < 30:
+        if time.monotonic() - self._last_used.get(id(conn), time.monotonic()) < 30:
             return True
         try:
             with conn.cursor() as cur:
@@ -266,8 +266,10 @@ class BlockingPool(ThreadedConnectionPool):
 
     def putconn(self, conn=None, key=None, close=False):
         try:
-            self._used[id(conn)] = time.monotonic()
+            self._last_used[id(conn)] = time.monotonic()
             super().putconn(conn, key, close)
+            if conn.closed:
+                self._last_used.pop(id(conn), None)
         finally:
             self._slots.release()
 
@@ -536,7 +538,7 @@ def db_get_scan_history(user_id: str, limit: int = 50) -> list:
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         cur.execute("""
-            SELECT id, target, score, findings, scan_type, org_id, created_at FROM scan_history WHERE user_id = %s
+            SELECT id, target, score, findings, scan_type, org_id, created_at FROM scan_history WHERE user_id = %s AND org_id IS NULL
             ORDER BY created_at DESC LIMIT %s
         """, (user_id, limit))
         rows = cur.fetchall()
@@ -1130,9 +1132,9 @@ def _bump_token_version(user: dict, new_hash: Optional[str] = None) -> dict:
             stored["hashed_password"] = new_hash
         return stored
     with db_cursor() as cur:
-        cur.execute("""UPDATE users SET token_version = token_version + 1,
-                              hashed_password = COALESCE(%s, hashed_password)
-                       WHERE id = %s RETURNING *""", (new_hash, user["id"]))
+        if new_hash:
+            accounts.set_password(cur, user["id"], new_hash)
+        cur.execute("UPDATE users SET token_version = token_version + 1 WHERE id = %s RETURNING *", (user["id"],))
         return dict(cur.fetchone())
 
 
@@ -1166,7 +1168,7 @@ def register(request: Request, body: RegisterRequest, tasks: BackgroundTasks):
 @limiter.limit("20/hour")
 def login(request: Request, body: LoginRequest):
     user = db_get_user(body.email.lower().strip())
-    valid = verify_password(body.password, user["hashed_password"] if user else _DUMMY_HASH)
+    valid = verify_password(body.password, accounts.password_hash(user) if user else _DUMMY_HASH)
     if not user or not valid:
         audit(request, "auth.login", user, outcome="denied")
         raise HTTPException(status_code=401, detail=friendly_error("Invalid email or password"))
@@ -1209,7 +1211,7 @@ def logout_all(request: Request, current_user: dict = Depends(get_current_user))
 def change_password(request: Request, body: PasswordChangeRequest,
                     current_user: dict = Depends(get_current_user)):
     accounts.not_demo(current_user)
-    if not verify_password(body.current_password, current_user["hashed_password"]):
+    if not verify_password(body.current_password, accounts.password_hash(current_user)):
         audit(request, "auth.change_password", current_user, outcome="denied")
         raise HTTPException(status_code=403, detail="Current password is incorrect.")
     if len(body.new_password) < 8:
@@ -1268,6 +1270,7 @@ def org_create(request: Request, body: OrgCreateRequest, current_user: dict = De
 @limiter.limit("20/hour")
 def org_invite(request: Request, body: OrgInviteRequest, tasks: BackgroundTasks, ctx: dict = Depends(require(Perm.MEMBER_INVITE))):
     """Create an invitation. Nobody joins, or shares scans, until they accept it."""
+    accounts.not_demo(ctx["user"]), accounts.need_verified(ctx["user"])
     if body.role not in ASSIGNABLE_ROLES:
         raise HTTPException(status_code=400, detail=f"Role must be one of: {', '.join(sorted(ASSIGNABLE_ROLES))}.")
     if body.role == "admin" and not can(ctx["role"], Perm.ADMIN_MANAGE):
@@ -1300,8 +1303,8 @@ def org_invite(request: Request, body: OrgInviteRequest, tasks: BackgroundTasks,
 @app.get("/org/invitations", tags=["Org"])
 def my_invitations(current_user: dict = Depends(get_current_user)):
     """Invitations waiting for the signed-in user."""
-    if db_pool is None:
-        return {"invitations": []}
+    if db_pool is None or not current_user.get("email_verified_at"):
+        return {"invitations": []}          # who invited this address is not shown to someone who has not proven it
     with db_cursor() as cur:
         cur.execute("""
             SELECT i.id, i.role, i.expires_at, o.name AS org_name, u.email AS invited_by
@@ -1316,7 +1319,7 @@ def my_invitations(current_user: dict = Depends(get_current_user)):
 @limiter.limit("20/hour")
 def answer_invitation(request: Request, invitation_id: str, decision: str,
                       current_user: dict = Depends(get_current_user)):
-    _need_db()
+    _need_db(), accounts.need_verified(current_user)
     if decision not in ("accept", "decline"):
         raise HTTPException(status_code=404, detail="Not Found")
     with db_cursor() as cur:
@@ -1327,7 +1330,6 @@ def answer_invitation(request: Request, invitation_id: str, decision: str,
         if not invite:
             raise HTTPException(status_code=404, detail="Invitation not found or expired.")
         if decision == "accept":
-            accounts.need_verified(current_user)
             _lock_user_without_org(cur, current_user["id"])
             cur.execute("INSERT INTO org_members (id, org_id, user_id, user_email, role) VALUES (%s, %s, %s, %s, %s)",
                         (str(uuid.uuid4()), invite["org_id"], current_user["id"], current_user["email"], invite["role"]))
@@ -1355,6 +1357,15 @@ def org_me(ctx: dict = Depends(require(Perm.ORG_READ))):
     }
 
 
+_KEYS_NOTE = " API keys they created were revoked: {}. Create new ones where they were used."
+
+
+def _revoke_keys(cur, org_id: str, user_id: str) -> int:
+    """Whoever created a key has seen it, so it stops working when they may no longer manage keys."""
+    cur.execute("UPDATE api_keys SET revoked_at = NOW() WHERE org_id = %s AND created_by = %s AND revoked_at IS NULL", (org_id, user_id))
+    return cur.rowcount
+
+
 def _find_member(cur, org_id: str, email: str) -> dict:
     cur.execute("SELECT * FROM org_members WHERE org_id = %s AND user_email = %s FOR UPDATE",
                 (org_id, email.lower().strip()))
@@ -1376,9 +1387,10 @@ def org_change_role(request: Request, email: str, body: RoleRequest,
         if member["user_id"] == org["owner_id"]:
             raise HTTPException(status_code=400, detail="The owner's role cannot be changed.")
         cur.execute("UPDATE org_members SET role = %s WHERE id = %s", (body.role, member["id"]))
+        keys = 0 if can(body.role, Perm.APIKEY_MANAGE) else _revoke_keys(cur, org["id"], member["user_id"])
     audit(request, "org.role_change", ctx["user"], org["id"],
           f"user:{member['user_id']} {member['role']}->{body.role}")
-    return {"message": f"{member['user_email']} is now {body.role}."}
+    return {"message": f"{member['user_email']} is now {body.role}.{_KEYS_NOTE.format(keys) if keys else ''}"}
 
 
 @app.delete("/org/member/{email}", tags=["Org"])
@@ -1394,8 +1406,10 @@ def org_remove_member(request: Request, email: str, ctx: dict = Depends(require(
         if member["user_id"] != ctx["user"]["id"] and not can(ctx["role"], needed):
             raise HTTPException(status_code=403, detail="Your role does not allow this action.")
         cur.execute("DELETE FROM org_members WHERE id = %s", (member["id"],))
+        keys = _revoke_keys(cur, org["id"], member["user_id"])
+        cur.execute("UPDATE plan_tasks SET owner_id = NULL WHERE org_id = %s AND owner_id = %s", (org["id"], member["user_id"]))
     audit(request, "org.member_remove", ctx["user"], org["id"], f"user:{member['user_id']}")
-    return {"message": f"{member['user_email']} removed from '{org['name']}'."}
+    return {"message": f"{member['user_email']} removed from '{org['name']}'.{_KEYS_NOTE.format(keys) if keys else ''}"}
 
 
 @app.get("/org/scans", tags=["Org"])
@@ -1483,14 +1497,14 @@ def health():
             "db": "postgresql" if db_pool else "memory (no DATABASE_URL set)"}
 
 
-def _code_report(root_dir: str, findings: list, start: float) -> dict:
+def _code_report(root_dir: str, findings: list, start: float, stats: dict) -> dict:
     """The result block shared by every code scan."""
     score = calculate_score(findings)
     sev, conf = _summarize_findings(findings)
     return {
         "quantum_readiness_score": score,
         "score_explanation":       generate_score_explanation(findings, score),
-        "scan_summary":            generate_scan_summary(root_dir, findings, start),
+        "scan_summary":            generate_scan_summary(root_dir, findings, start, stats),
         "total_findings":          len(findings),
         "severity_summary":        sev, "confidence_summary": conf,
         "top_findings":            _build_top_findings(findings),
@@ -1504,7 +1518,7 @@ def scan_folder(root_dir: str) -> tuple[dict, list]:
     """Full report for a folder of code: used by scheduled checks and the demo."""
     start, stats = time.time(), {}
     findings = scan_directory(root_dir, stats)
-    return _finish(_code_report(root_dir, findings, start), stats), accepted_algorithms(root_dir)
+    return _finish(_code_report(root_dir, findings, start, stats), stats), accepted_algorithms(root_dir)
 
 
 def scan_repository(github_url: str) -> tuple[dict, list]:
@@ -1522,13 +1536,24 @@ def _save_code(request: Request, identity: Optional[dict], target: str, kind: st
     return {**result, "accepted_algorithms": accepted, "scan_id": scan_id}
 
 
+def _coverage(stats: dict) -> dict:
+    return {k: stats[k] for k in ("complete", "files_scanned", "files_ignored", "skipped", "skipped_count", "folders_skipped", "timed_out", "file_limit_reached")}
+
+
 def _finish(result: dict, stats: dict) -> dict:
+    """Attach what was not read, and say it in words. A partial scan must never look like a clean one."""
+    result["coverage"] = _coverage(stats)
+    notes = []
     if stats.get("timed_out"):
-        result["warning"] = TIMEOUT_WARNING
-    elif stats.get("file_limit_reached"):
-        result["warning"] = f"Only the first {stats['files_scanned']} files were scanned, so the score may be too high."
-    elif stats.get("files_ignored"):
-        result["warning"] = f"{stats['files_ignored']} file(s) were excluded by .quantumguardignore."
+        notes.append(TIMEOUT_WARNING)
+    if stats.get("file_limit_reached"):
+        notes.append(f"Only the first {stats['files_scanned']} files were scanned, so the score may be too high.")
+    if stats.get("skipped_count"):
+        notes.append(f"{stats['skipped_count']} source file(s) were not read, or only partly, so the score may be too high. The report lists them.")
+    if stats.get("files_ignored"):
+        notes.append(f"{stats['files_ignored']} file(s) were excluded by .quantumguardignore.")
+    if notes:
+        result["warning"] = " ".join(notes)
     return result
 
 
@@ -1549,7 +1574,7 @@ def scan(request: Request, body: ScanRequest, x_api_key: str = Header(...)):
     with api_errors("scan"):
         findings = scan_directory(target, stats)
         audit(request, "scan.local", target=os.path.relpath(target, allowed))
-        return _finish(_code_report(target, findings, start), stats)
+        return _finish(_code_report(target, findings, start, stats), stats)
 
 
 @app.post("/public-scan-zip")
@@ -1560,7 +1585,7 @@ def public_scan_zip(request: Request, file: UploadFile = File(...),
     start, stats = time.time(), {}
     with api_errors("public_scan_zip"), extracted(_read_upload(file)) as root_dir:
         findings = scan_directory(root_dir, stats)
-        report = _code_report(root_dir, findings, start)
+        report = _code_report(root_dir, findings, start, stats)
         return _save_code(request, identity, (file.filename or "upload.zip")[:200], "zip",
                           _finish({"filename": file.filename, **report}, stats), root_dir)
 
@@ -1575,7 +1600,7 @@ def scan_github(request: Request, body: GitScanRequest,
         content, owner, repo = _download_github_zip(body.github_url, body.github_token)
         with extracted(content, single_root=True) as root_dir:
             findings = scan_directory(root_dir, stats)
-            report = _code_report(root_dir, findings, start)
+            report = _code_report(root_dir, findings, start, stats)
             return _save_code(request, identity, f"{owner}/{repo}", "github", _finish({
                 "github_url": body.github_url, "repo": f"{owner}/{repo}", **report,
                 "meta": {"tool": "QuantumGuard v4.0.0",
@@ -1618,7 +1643,7 @@ def scan_dependencies_endpoint(request: Request, body: GitScanRequest,
                 "dependency_summary":      generate_dependency_summary(dep_result),
                 "total_code_findings":     len(code_findings),
                 "code_score_explanation":  generate_score_explanation(code_findings, code_score),
-                "code_scan_summary":       generate_scan_summary(root_dir, code_findings, start),
+                "code_scan_summary":       generate_scan_summary(root_dir, code_findings, start, stats),
                 "code_findings":           code_findings[:50],
                 "meta": {
                     "tool":      "QuantumGuard Dependency Scanner v1.0",
@@ -1664,7 +1689,7 @@ def unified_risk(request: Request, body: UnifiedRiskRequest,
         content, owner, repo = _download_github_zip(body.github_url, body.github_token)
         with extracted(content, single_root=True) as root_dir:
             findings = scan_directory(root_dir, stats)
-            report = _code_report(root_dir, findings, start)
+            report = _code_report(root_dir, findings, start, stats)
             agility_result = check_crypto_agility(root_dir)
         tls_result = tls_error = None
         if body.domain:
@@ -1702,11 +1727,11 @@ def ai_fix(request: Request, body: AIFixRequest):
     return {"fix": fix, "vulnerability": vuln, "replacement": replacement}
 
 
-_badge_cache: dict[str, tuple[float, Optional[int]]] = {}
+_badge_cache: dict[str, tuple[float, tuple[Optional[int], bool]]] = {}
 
 
-def _badge_score(owner: str, repo: str) -> Optional[int]:
-    """Score for the badge, cached for an hour: badges load on every README view."""
+def _badge_score(owner: str, repo: str) -> tuple[Optional[int], bool]:
+    """Score for the badge and whether every file was read, cached for an hour: badges load on every README view."""
     name = f"{owner}/{repo}".lower()
     cached = _badge_cache.get(name)
     if cached and cached[0] > time.monotonic():
@@ -1714,9 +1739,10 @@ def _badge_score(owner: str, repo: str) -> Optional[int]:
     try:
         content, _, _ = _download_github_zip(f"https://github.com/{owner}/{repo}")
         with extracted(content, single_root=True) as root_dir:
-            score, ttl = calculate_score(scan_directory(root_dir)), 3600
+            stats: dict = {}
+            score, ttl = (calculate_score(scan_directory(root_dir, stats)), stats["complete"]), 3600
     except Exception:
-        score, ttl = None, 300
+        score, ttl = (None, False), 300
     if len(_badge_cache) > 1000:
         _badge_cache.clear()
     _badge_cache[name] = (time.monotonic() + ttl, score)
@@ -1726,11 +1752,12 @@ def _badge_score(owner: str, repo: str) -> Optional[int]:
 @app.get("/badge/{owner}/{repo}")
 @limiter.limit("30/minute")
 def get_badge(request: Request, owner: str, repo: str):
-    score = _badge_score(owner, repo)
+    score, whole = _badge_score(owner, repo)
     if score is None: color = "#6b7280"; lc = "#4b5563"; rt = "unknown"
-    elif score >= 80: color = "#16a34a"; lc = "#15803d"; rt = f"{score}/100 low risk"
-    elif score >= 50: color = "#d97706"; lc = "#b45309"; rt = f"{score}/100 at risk"
-    else:             color = "#dc2626"; lc = "#b91c1c"; rt = f"{score}/100 vulnerable"
+    elif not whole:   color = "#6b7280"; lc = "#4b5563"; rt = f"{score}/100 partial scan"
+    elif score >= 80: color = "#16a34a"; lc = "#15803d"; rt = f"{score}/100"
+    elif score >= 50: color = "#d97706"; lc = "#b45309"; rt = f"{score}/100"
+    else:             color = "#dc2626"; lc = "#b91c1c"; rt = f"{score}/100"
     lt = "QuantumGuard"; lw = len(lt) * 7 + 20; rw = len(rt) * 7 + 20; tw = lw + rw
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{tw}" height="20">'
            f'<g><rect width="{lw}" height="20" fill="{lc}"/>'
@@ -1749,9 +1776,10 @@ def export_cbom(request: Request, body: GitScanRequest,
     with api_errors("export_cbom"):
         content, owner, repo = _download_github_zip(body.github_url, body.github_token)
         with extracted(content, single_root=True) as root_dir:
-            findings = scan_directory(root_dir)
+            stats: dict = {}
+            findings = scan_directory(root_dir, stats)
             readiness, accepted = assess_pqc_readiness(root_dir, findings), accepted_algorithms(root_dir)
-        return generate_cbom(findings, repo=f"{owner}/{repo}", score=calculate_score(findings), readiness=readiness, accepted=accepted)
+        return generate_cbom(findings, repo=f"{owner}/{repo}", score=calculate_score(findings), readiness=readiness, accepted=accepted, coverage=stats)
 
 
 @app.post("/export-cbom-zip")
@@ -1760,9 +1788,10 @@ def export_cbom(request: Request, body: GitScanRequest,
 def export_cbom_zip(request: Request, file: UploadFile = File(...),
                     identity: Optional[dict] = Depends(get_optional_identity)):
     with api_errors("export_cbom_zip"), extracted(_read_upload(file)) as root_dir:
-        findings = scan_directory(root_dir)
+        stats: dict = {}
+        findings = scan_directory(root_dir, stats)
         return generate_cbom(findings, repo=file.filename, score=calculate_score(findings),
-                             readiness=assess_pqc_readiness(root_dir, findings), accepted=accepted_algorithms(root_dir))
+                             readiness=assess_pqc_readiness(root_dir, findings), accepted=accepted_algorithms(root_dir), coverage=stats)
 
 
 # ============================================================

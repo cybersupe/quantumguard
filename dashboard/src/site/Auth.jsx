@@ -6,7 +6,7 @@ import { Busy, Field, Outcome, useAction, useMe } from "../ui.jsx";
 const Box = ({ title, children }) => <div className="page"><div className="wrap"><div className="auth"><h1 style={{ fontSize: "2.1rem" }}>{title}</h1>{children}</div></div></div>;
 
 // Only ever go to a page of this app after signing in
-const nextPage = (query) => { const to = query.get("next") || ""; return /^\/app(\/|\?|$)/.test(to) ? to : "/app"; };
+const nextPage = (query) => { const to = query.get("next") || ""; return /^\/(app(\/|\?|$)|verify-email$)/.test(to) ? to : "/app"; };
 
 export function SignIn({ register = false }) {
   const [form, setForm] = useState({ email: "", password: "", name: "" });
@@ -55,10 +55,17 @@ export function Reset() {
     <Field label="New password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" minLength={8} required hint="At least 8 characters. This signs you out everywhere else." /><Outcome of={act} /><button className="btn" disabled={act.busy}>{act.busy ? "Saving" : "Save password"}</button></form>}</Box>);
 }
 
+/* The link counts only for the person signed in to that account, so it survives a sign-in on the way. */
+const KEPT = "qg-verify";
+const kept = { get: () => { try { return sessionStorage.getItem(KEPT) || ""; } catch { return ""; } }, set: (v) => { try { if (v) sessionStorage.setItem(KEPT, v); else sessionStorage.removeItem(KEPT); } catch { /* private mode: the link can be opened again */ } } };
 export function Verify() {
-  const token = useToken(), act = useAction(), { reload } = useMe(), started = useRef(false);
-  useEffect(() => { window.history.replaceState(null, "", window.location.pathname); if (token && !started.current) { started.current = true; act.run(async () => { const r = await call("/auth/verify-email", { method: "POST", body: { token } }); reload(); return r; }); } }, []); // eslint-disable-line
-  return <Box title="Confirm your e-mail address">{token ? act.busy ? <Busy>Checking your link</Busy> : <Outcome of={act} /> : <p>This link is incomplete. Open it from the e-mail again.</p>}<Link className="btn" to="/app">Open the dashboard</Link></Box>;
+  const link = useToken(), [token] = useState(() => link || kept.get()), act = useAction(), { me, ready, reload } = useMe(), started = useRef(false);
+  useEffect(() => { window.history.replaceState(null, "", window.location.pathname); if (link) kept.set(link); }, []); // eslint-disable-line
+  useEffect(() => { if (me && token && !started.current) { started.current = true; act.run(async () => { const r = await call("/auth/verify-email", { method: "POST", body: { token } }); kept.set(""); reload(); return r; }); } }, [me]); // eslint-disable-line
+  if (!token) return <Box title="Confirm your e-mail address"><p>This link is incomplete. Open it from the e-mail again.</p></Box>;
+  if (!me && !ready) return <Box title="Confirm your e-mail address"><Busy>Checking your link</Busy></Box>;
+  if (!me) return <Box title="Confirm your e-mail address"><p>Sign in to the account that you want to confirm. If you did not create an account with us, close this page. Nothing will happen.</p><Link className="btn" to="/sign-in?next=/verify-email">Sign in</Link></Box>;
+  return <Box title="Confirm your e-mail address">{act.busy ? <Busy>Checking your link</Busy> : <Outcome of={act} />}<Link className="btn" to="/app">Open the dashboard</Link></Box>;
 }
 
 export function Demo() {

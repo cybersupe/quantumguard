@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { call, download, plural } from "../lib.js";
 import { Busy, Field, Outcome, useAction, useMe } from "../ui.jsx";
-import { CodeReport, TlsReport } from "./Report.jsx";
+import { CodeReport, Coverage, TlsReport } from "./Report.jsx";
 
 const KINDS = [["repository", "Repository"], ["zip", "ZIP file"], ["domain", "Domain"], ["dependencies", "Dependencies"], ["agility", "Hardcoded choices"]];
 const ABOUT = {
@@ -52,9 +52,10 @@ function Result({ kind, body, repo }) {
   if (kind === "dependencies") {
     const found = body.dependency_scan.findings;
     return (<section><h2>{body.repo}</h2><p>{found.length ? `${plural(found.length, "library", "libraries")} to look at.` : "No library on our list was found. Libraries we do not know are not reported."}</p>
+      <Coverage of={{ complete: !body.dependency_scan.manifests_not_read?.length, skipped: body.dependency_scan.manifests_not_read, skipped_count: body.dependency_scan.manifests_not_read?.length }} />
       {found.length > 0 && <table className="table stackable"><thead><tr><th>Library</th><th>Version</th><th>File</th><th>Why</th><th>Replace with</th></tr></thead><tbody>{found.map((f, i) => <tr key={i}><td data-label="Library" className="strong">{f.display_name || f.package}</td><td data-label="Version">{f.detected_version || "Any"}</td><td data-label="File" className="file">{f.file}</td><td data-label="Why">{f.reason}</td><td data-label="Replace with">{f.replacement}</td></tr>)}</tbody></table>}</section>);
   }
-  if (kind === "agility") return (<section><h2>{body.repo}</h2><p>{plural(body.hardcoded_count, "hardcoded choice")} and {body.configurable_count} set by configuration.</p>
+  if (kind === "agility") return (<section><h2>{body.repo}</h2><p>{plural(body.hardcoded_count, "hardcoded choice")} and {body.configurable_count} set by configuration.</p><Coverage of={body.coverage} />
     {body.findings.length ? <table className="table stackable"><thead><tr><th>What</th><th>Where</th><th>Suggestion</th></tr></thead><tbody>{body.findings.slice(0, 200).map((f, i) => <tr key={i}><td data-label="What">{f.description}</td><td data-label="Where" className="file">{f.file}:{f.line}</td><td data-label="Suggestion">{f.fix.replace(" — ", ": ")}</td></tr>)}</tbody></table> : <div className="empty"><p>No hardcoded choices matched our rules.</p></div>}</section>);
   return (<section><div className="row between"><h2>{body.repo || body.filename}</h2><div className="row">{kind === "repository" && <button className="btn plain slim" disabled={act.busy} onClick={() => act.run(async () => { download("cbom.cdx.json", "application/json", JSON.stringify(await call("/export-cbom", { method: "POST", body: repo }), null, 2)); return {}; })}>{act.busy ? "Preparing" : "Download CBOM"}</button>}<button className="btn plain slim" onClick={() => window.print()}>Print or save as PDF</button></div></div><Outcome of={act} />
     <CodeReport score={body.quantum_readiness_score} report={{ ...body, accepted: body.accepted_algorithms, readiness: body.pqc_readiness, files_scanned: body.scan_summary.files_scanned }} />

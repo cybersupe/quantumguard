@@ -25,6 +25,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Dict, List, Any, Optional, Set, Tuple
 
+from scanner.lines import MAX_LINE, pieces
 from scanner.patterns import VULNERABLE_PATTERNS, mask_prose
 from scanner.ast_scanner import scan_python_ast
 from scanner.pqc_readiness import uses_ml_kem
@@ -107,6 +108,7 @@ MAX_FILES       = 5000
 MAX_FILE_BYTES  = 1024 * 1024
 MAX_SCAN_SECONDS = 60
 MAX_LINE_LENGTH = 500
+MAX_LISTED      = 200      # skipped files named in a report; the total is always given
 
 # One name per algorithm family. Without this the same line was reported (and scored)
 # twice, e.g. as "RSA" and "RSA_GO", or "ECC" and "ECC/ECDSA/ECDH".
@@ -632,6 +634,11 @@ def _joined(lines: List[str], index: int) -> str:
     return text[:MAX_LINE_LENGTH]
 
 
+def _has_long_line(path: str) -> bool:
+    with open(path, encoding="utf-8", errors="ignore") as handle:
+        return any(len(line.rstrip("\n")) > MAX_LINE for line in handle)
+
+
 def scan_file(filepath: str, display_path: Optional[str] = None, settings: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
     """
     Scan a single file for vulnerable crypto patterns.
@@ -646,20 +653,17 @@ def scan_file(filepath: str, display_path: Optional[str] = None, settings: Optio
     filepath   = display_path or filepath   # classify and report by project path only
     is_test    = _is_test_or_docs_path(filepath)
 
-    try:
-        with open(disk_path, "r", encoding="utf-8", errors="ignore") as f:
-            lines_raw = f.readlines()
-        code = "".join(lines_raw)
-        lines = [l.rstrip("\n") for l in lines_raw]
-    except Exception as e:
-        print(f"[QuantumGuard] Error reading {filepath}: {e}")
-        return []
+    with open(disk_path, "r", encoding="utf-8", errors="ignore") as f:
+        lines_raw = f.readlines()
+    code = "".join(lines_raw)
+    lines = [l.rstrip("\n") for l in lines_raw]
 
     # PHASE 3: Library detection
     is_lib = is_library_file(filepath, code)
 
     # PHASE 1: Build variable flow map for the file
-    sensitive_uses = build_variable_flow_map(lines, ext)
+    short = [text[:MAX_LINE_LENGTH] for text in lines]        # enough for context, and keeps long lines cheap
+    sensitive_uses = build_variable_flow_map(short, ext)
 
     # ── Python AST scan ──────────────────────────────────────
     ast_lines_map: Dict[int, Set[str]] = {}
@@ -702,23 +706,20 @@ def scan_file(filepath: str, display_path: Optional[str] = None, settings: Optio
 
     # ── Regex scan ───────────────────────────────────────────
     doc_lines = _docstring_lines(code) if ext == ".py" else set()
-    for line_no, line in enumerate(lines, start=1):
-        if len(line) > MAX_LINE_LENGTH:
-            continue
-
-        is_comment = line_no in doc_lines or _is_comment_line(line, ext)
+    for line_no, line, full in ((n, part, text) for n, text in enumerate(lines, start=1) for part in pieces(text)):
+        is_comment = line_no in doc_lines or _is_comment_line(full, ext)
         source     = line
         if settings and ext == ".java":
             # The setting's value is what runs, not the default written in the code
             line = _LOOKUP.sub(lambda m: _named_algorithm(settings[m.group(1)]) if m.group(1) in settings else m.group(0), line)
         code_only  = mask_prose(line)
-        whole      = line if is_comment else _joined([line, *lines[line_no:line_no + 3]], 0)
+        whole      = line if is_comment or len(full) > MAX_LINE_LENGTH else _joined([line, *lines[line_no:line_no + 3]], 0)
         whole_only = mask_prose(whole)
 
         # Get surrounding context for classification
         ctx_start = max(0, line_no - 4)
         ctx_end   = min(len(lines), line_no + 3)
-        context_lines = lines[ctx_start:ctx_end]
+        context_lines = short[ctx_start:ctx_end]
 
         usage_ctx = classify_context(filepath, line, context_lines)
 
@@ -824,39 +825,60 @@ def _mark_hybrid(finding: Dict[str, Any]) -> Dict[str, Any]:
 def scan_directory(directory: str, stats: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Scan a tree. Paths in the findings are relative to `directory`.
 
-    `stats`, if given, receives files_scanned, timed_out and file_limit_reached.
+    `stats`, if given, receives what was and was not read. Nothing is left out silently:
+    files_scanned, files_ignored, skipped (file and reason), skipped_count, folders_skipped,
+    timed_out, file_limit_reached, and complete, which is False if any source file was missed.
     """
     all_findings: List[Dict[str, Any]] = []
     js_findings: List[Dict[str, Any]] = []
     stats = stats if stats is not None else {}
-    stats.update(files_scanned=0, files_ignored=0, timed_out=False, file_limit_reached=False)
+    stats.update(files_scanned=0, files_ignored=0, timed_out=False, file_limit_reached=False,
+                 skipped=[], skipped_count=0, folders_skipped=[], complete=True)
+
+    def skip(rel: str, reason: str) -> None:
+        stats["skipped_count"] += 1
+        stats["complete"] = False
+        if len(stats["skipped"]) < MAX_LISTED:
+            stats["skipped"].append({"file": rel, "reason": reason})
+
     ignore = _load_ignore(directory)
     deadline = time.monotonic() + MAX_SCAN_SECONDS
 
     settings = load_settings(directory)
     for root, dirs, files in os.walk(directory):
+        left_out = [os.path.relpath(os.path.join(root, d), directory).replace(os.sep, "/") for d in sorted(dirs) if d in SKIP_DIRS]
+        stats["folders_skipped"] += left_out[:max(0, MAX_LISTED - len(stats["folders_skipped"]))]
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         for file in sorted(files):
             ext = os.path.splitext(file)[1].lower()
             if ext not in SUPPORTED_EXTENSIONS and ext not in JS_EXTENSIONS:
                 continue
             if stats["files_scanned"] >= MAX_FILES:
-                stats["file_limit_reached"] = True
+                stats["file_limit_reached"], stats["complete"] = True, False
                 break
             if time.monotonic() > deadline:
-                stats["timed_out"] = True
+                stats["timed_out"], stats["complete"] = True, False
                 break
             path = os.path.join(root, file)
-            if os.path.islink(path) or os.path.getsize(path) > MAX_FILE_BYTES:
+            if os.path.islink(path):
                 continue
             rel = os.path.relpath(path, directory).replace(os.sep, "/")
             if any(fnmatch.fnmatch(rel, pattern) for pattern in ignore):
                 stats["files_ignored"] += 1     # always reported, so exclusions cannot hide
                 continue
-            if ext in JS_EXTENSIONS:
-                found, target = scan_js_file(path, rel), js_findings
-            else:
-                found, target = scan_file(path, rel, settings), all_findings
+            if os.path.getsize(path) > MAX_FILE_BYTES:
+                skip(rel, f"larger than {MAX_FILE_BYTES // 1024 // 1024} MB")
+                continue
+            try:
+                if ext in JS_EXTENSIONS:
+                    found, target = scan_js_file(path, rel), js_findings
+                else:
+                    found, target = scan_file(path, rel, settings), all_findings
+                if not is_library_file(rel) and _has_long_line(path):
+                    skip(rel, f"lines longer than {MAX_LINE:,} characters were not read")
+            except Exception as exc:          # one unreadable file must not hide itself or stop the scan
+                skip(rel, f"could not be read ({type(exc).__name__})")
+                continue
             if any(canonical_name(f["vulnerability"]).startswith("ECC") for f in found) and uses_ml_kem(path):
                 for f in found:
                     f["near_ml_kem"] = True
@@ -1035,14 +1057,15 @@ def generate_score_explanation(findings: List[Dict[str, Any]], score: int) -> Li
 # Scan summary
 # ══════════════════════════════════════════════════════════════
 
-def generate_scan_summary(directory: str, findings: List[Dict[str, Any]], scan_start_time: float) -> Dict[str, Any]:
-    total_files = files_scanned = 0
+def generate_scan_summary(directory: str, findings: List[Dict[str, Any]], scan_start_time: float, stats: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    total_files = 0
     languages: Set[str] = set()
     ext_map = {
         ".py":"Python", ".js":"JavaScript", ".ts":"TypeScript",
         ".java":"Java", ".go":"Go", ".rs":"Rust",
         ".c":"C", ".cpp":"C++", ".cc":"C++",
         ".h":"C/C++ Header", ".hpp":"C++ Header",
+        ".mjs":"JavaScript", ".cjs":"JavaScript", ".jsx":"JavaScript", ".tsx":"TypeScript",
     }
 
     for root, dirs, files in os.walk(directory):
@@ -1051,9 +1074,7 @@ def generate_scan_summary(directory: str, findings: List[Dict[str, Any]], scan_s
             ext = os.path.splitext(file)[1].lower()
             if ext in ext_map:
                 total_files += 1
-                if files_scanned < MAX_FILES:
-                    files_scanned += 1
-                    languages.add(ext_map[ext])
+                languages.add(ext_map[ext])
 
     elapsed = round(time.time() - scan_start_time, 1)
     scan_time_str = f"{elapsed}s" if elapsed < 60 else f"{round(elapsed/60,1)}m"
@@ -1085,14 +1106,14 @@ def generate_scan_summary(directory: str, findings: List[Dict[str, Any]], scan_s
 
     return {
         "total_files":          total_files,
-        "files_scanned":        files_scanned,
+        "files_scanned":        (stats or {}).get("files_scanned", total_files),
         "files_with_issues":    files_with_issues,
         "scan_time":            scan_time_str,
         "languages_detected":   sorted(list(languages)),
         "overall_confidence":   overall_confidence,
         "confidence_note":      confidence_note,
         "max_files_limit":      MAX_FILES,
-        "truncated":            total_files > MAX_FILES,
+        "truncated":            not (stats or {}).get("complete", total_files <= MAX_FILES),
         "context_breakdown":    dict(ctx_counts),
         "library_findings_suppressed": library_count,
         "clean_repo":           is_clean_repo(findings),
@@ -1124,6 +1145,8 @@ def check_crypto_agility(directory: str) -> Dict[str, Any]:
         (r'(?:ALGORITHM|CIPHER|HASH_FUNC)\s*=\s*os\.environ',                       "Environment-configured crypto"),
     ]
     supported = {".py",".js",".java",".ts"}
+    skipped: List[str] = []
+    deadline = time.monotonic() + MAX_SCAN_SECONDS
 
     for root, dirs, files in os.walk(directory):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
@@ -1132,32 +1155,37 @@ def check_crypto_agility(directory: str) -> Dict[str, Any]:
             if ext not in supported:
                 continue
             filepath = os.path.join(root, file)
-            if is_library_file(os.path.relpath(filepath, directory)):
+            rel = os.path.relpath(filepath, directory).replace(os.sep, "/")
+            if is_library_file(rel) or os.path.islink(filepath):
                 continue  # skip vendor/dist in agility too
+            if os.path.getsize(filepath) > MAX_FILE_BYTES or time.monotonic() > deadline:
+                skipped.append(rel)
+                continue
             try:
                 with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
                     lines = f.readlines()
                 for line_no, line in enumerate(lines, start=1):
                     if _is_comment_line(line, ext):
                         continue
+                    parts = pieces(line)
                     for pattern, desc, fix in hardcoded_patterns:
-                        if re.search(pattern, line):
+                        if any(re.search(pattern, part) for part in parts):
                             agility_findings.append({
-                                "file":os.path.relpath(filepath, directory),"line":line_no,"code":_SECRET_VALUE.sub("'[REDACTED]'", line.strip()) if "key" in desc else line.strip(),
+                                "file":os.path.relpath(filepath, directory),"line":line_no,"code":(_SECRET_VALUE.sub("'[REDACTED]'", line.strip()) if "key" in desc else line.strip())[:300],
                                 "type":"hardcoded","description":desc,"fix":fix,
                                 "recommendation":"Move to environment variable or config file",
                                 "impact":"Hardcoded crypto makes quantum migration expensive and error-prone",
                             })
                     for pattern, desc in configurable_patterns:
-                        if re.search(pattern, line):
+                        if any(re.search(pattern, part) for part in parts):
                             agility_findings.append({
-                                "file":os.path.relpath(filepath, directory),"line":line_no,"code":line.strip(),
+                                "file":os.path.relpath(filepath, directory),"line":line_no,"code":line.strip()[:300],
                                 "type":"configurable","description":desc,"fix":"Good practice — maintain this pattern",
                                 "recommendation":"Ensure PQC algorithms are available as config options",
                                 "impact":"Configurable crypto enables fast PQC migration",
                             })
-            except Exception:
-                continue
+            except OSError:
+                skipped.append(rel)
 
     hardcoded    = len([f for f in agility_findings if f["type"]=="hardcoded"])
     configurable = len([f for f in agility_findings if f["type"]=="configurable"])
@@ -1172,6 +1200,7 @@ def check_crypto_agility(directory: str) -> Dict[str, Any]:
         "agility_score":agility_score,"hardcoded_count":hardcoded,
         "configurable_count":configurable,"status":status,"migration_ease":ease,
         "findings":agility_findings,
+        "coverage":{"complete":not skipped,"skipped":[{"file":f,"reason":"too large, unreadable or out of time"} for f in skipped[:MAX_LISTED]],"skipped_count":len(skipped)},
         "summary":{
             "total_files_with_issues":len({f["file"] for f in agility_findings}),
             "recommendation":"No hardcoded algorithms matched our Python, JavaScript, TypeScript or Java rules" if not hardcoded
@@ -1187,9 +1216,10 @@ def check_crypto_agility(directory: str) -> Dict[str, Any]:
 def generate_report(directory: str) -> Dict[str, Any]:
     print(f"\n[QuantumGuard] Scanning: {directory}\n")
     start    = time.time()
-    findings = scan_directory(directory)
+    stats: Dict[str, Any] = {}
+    findings = scan_directory(directory, stats)
     score    = calculate_score(findings)
-    clean    = is_clean_repo(findings)
+    clean    = is_clean_repo(findings) and stats["complete"]
 
     severity_counts = {"CRITICAL":0,"HIGH":0,"MEDIUM":0,"LOW":0}
     for f in findings:
@@ -1217,7 +1247,8 @@ def generate_report(directory: str) -> Dict[str, Any]:
         "quantum_readiness_score": score,
         "clean_repo":              clean,
         "score_explanation":       generate_score_explanation(findings, score),
-        "scan_summary":            generate_scan_summary(directory, findings, start),
+        "scan_summary":            generate_scan_summary(directory, findings, start, stats),
+        "coverage":                stats,
         "total_findings":          len(findings),
         "severity_summary":        severity_counts,
         "context_breakdown":       dict(context_breakdown),

@@ -17,11 +17,11 @@ Nothing here has been done yet. The founder approves each release. Allow about a
 | Name | Value | Without it |
 |---|---|---|
 | `FRONTEND_URL` | `https://quantumguard.site` | Links in e-mails use the default, which is the same |
-| `FIREBASE_PROJECT_ID` | Project ID from the Firebase console | Google sign-in fails |
+| `FIREBASE_PROJECT_ID` | Project ID from the Firebase console | Google sign-in fails, and without Zoho nobody can use organizations |
 | `PLATFORM_ADMIN_EMAILS` | Your sign-in address | Nobody can open Administration |
 | `SALES_EMAIL` | Where demo requests go | Requests are stored but not e-mailed |
 | `MONITOR_KEY` | 32 or more random characters. Same value as the GitHub secret `MONITOR_KEY` | Scheduled checks run only while the server is awake |
-| `ZOHO_*`, `MAIL_FROM` | See below | No confirmation, reset or alert e-mails |
+| `ZOHO_*`, `MAIL_FROM` | See below | No confirmation, reset or alert e-mails. Only Google users can confirm their address |
 
 Keep `DATABASE_URL`, `JWT_SECRET_KEY` and the Stripe values as they are. Changing `JWT_SECRET_KEY` signs everyone out and breaks two-step sign-in for everyone.
 
@@ -76,7 +76,14 @@ Sending limits depend on your Zoho plan. Zoho Mail is meant for people's own mai
 - **Render:** open the previous deploy and choose Rollback.
 - **Vercel:** open the previous deployment and choose Instant Rollback.
 
-3.0.0 runs on the 4.0 database, tested on December 28, 2026. People who turned on two-step sign-in get in with only a password while 3.0.0 runs. Google users who started on 4.0 have no password there. Restore the backup only if data is damaged, because it loses everything since the backup.
+Run `ops/before-rollback.sql` on the database **first**. It ends open invitations and removes former members' names from organization scans, because version 3 protects neither.
+
+3.0.0 runs on the 4.0 database; an automatic test does this on every change. While 3.0.0 runs:
+
+- People with two-step sign-in **cannot sign in at all**. This is on purpose, because version 3 cannot ask for their second step. They get back in when 4.0 returns.
+- Google users who started on 4.0 have no password there.
+
+A mistake in 4.0 is often better fixed by a new version than by going back. Restore the backup only if data is damaged, because it loses everything since the backup.
 
 ## Staging
 

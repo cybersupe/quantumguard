@@ -19,7 +19,15 @@
 - Detection follows calls over several lines and reads algorithm names from settings files. See docs/ACCURACY.md for results on other people's test data.
 - Reports are e-mailed by the server through Zoho.
 
+### Security
+- A confirmed address is always required to create, join or invite to an organization, also when e-mail is not set up.
+- Whoever leaves an organization loses its scans, and API keys they made stop working.
+- Accounts with two-step sign-in cannot be opened by version 3 after a rollback.
+- A confirmation link works only for the person signed in to that account.
+
 ### Fixed
+- Scans say what they did not read: large files, very long lines, unreadable files, time and file limits. Long lines are now read.
+- Comparisons are exact up to 20,000 findings, and list what cannot be compared.
 - The first request after a quiet period no longer fails when the database has closed its connections.
 - Uptime checks ask the database at most once an hour, so a free database can sleep.
 

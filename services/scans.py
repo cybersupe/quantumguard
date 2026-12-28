@@ -11,14 +11,15 @@ from core import mailer
 from core.rbac import Perm, can
 from scanner.cbom import ALGORITHMS, generate_cbom
 from services.accounts import need_db, not_demo
-from services.store import QUANTUM, compare
+from services.store import QUANTUM, compare, complete
 
 
 def scope(user: dict) -> tuple[str, dict]:
-    """SQL condition for the scans this person may see: their own, plus their organization's."""
+    """SQL condition for the scans this person may see: their private ones, plus their organization's.
+    A scan made for an organization belongs to it, so whoever leaves loses it, even if they ran it."""
     org = db_get_membership(user["id"])
     org_id = org["id"] if org and can(org["role"], Perm.SCAN_READ) else None
-    return "(s.user_id = %(user)s OR s.org_id = %(org)s)", {"user": user["id"], "org": org_id}
+    return "((s.user_id = %(user)s AND s.org_id IS NULL) OR s.org_id = %(org)s)", {"user": user["id"], "org": org_id}
 
 
 def get_scan(cur, user: dict, scan_id: str) -> dict:
@@ -46,7 +47,8 @@ def list_scans(user: dict = Depends(get_current_user), limit: int = Query(50, ge
     args.update(limit=limit, offset=offset, search=f"%{search.lower()}%", kind=kind)
     with db_cursor() as cur:
         cur.execute(f"""SELECT s.id, s.target, s.target_key, s.scan_type, s.score, s.findings, s.created_at, s.org_id, u.name AS user_name,
-                               s.report IS NOT NULL AS has_report, s.report->>'grade' AS grade, COUNT(*) OVER () AS total
+                               s.report IS NOT NULL AS has_report, s.report->>'grade' AS grade,
+                               CASE WHEN s.report->>'type' = 'code' THEN COALESCE((s.report->'coverage'->>'complete')::boolean, FALSE) END AS complete, COUNT(*) OVER () AS total
                         FROM scan_history s LEFT JOIN users u ON u.id = s.user_id
                         WHERE {where} AND lower(s.target) LIKE %(search)s AND (%(kind)s = '' OR s.scan_type = %(kind)s)
                         ORDER BY s.created_at DESC LIMIT %(limit)s OFFSET %(offset)s""", args)
@@ -78,7 +80,7 @@ def compare_scans(scan_id: str, older_id: str, user: dict = Depends(get_current_
         raise HTTPException(status_code=409, detail="One of these scans was made before reports were saved, so it cannot be compared.")
     if new["target_key"] != old["target_key"]:
         raise HTTPException(status_code=400, detail="Choose two scans of the same target.")
-    head = lambda s: {k: s[k] for k in ("id", "target", "score", "created_at")}  # noqa: E731
+    head = lambda s: {k: s[k] for k in ("id", "target", "score", "created_at")} | {"complete": s["report"]["type"] == "tls" or bool((s["report"].get("coverage") or {}).get("complete"))}  # noqa: E731
     return {"new": head(new), "old": head(old), **compare(old["report"], new["report"])}
 
 
@@ -90,7 +92,8 @@ def scan_cbom(scan_id: str, user: dict = Depends(get_current_user)):
     report = scan["report"]
     if not report or report["type"] != "code":
         raise HTTPException(status_code=409, detail="A CBOM can be made from a saved code scan.")
-    return generate_cbom(report["findings"], repo=scan["target"], score=scan["score"], readiness=report.get("readiness"), accepted=report.get("accepted"))
+    return generate_cbom(report["findings"], repo=scan["target"], score=scan["score"], readiness=report.get("readiness"),
+                         accepted=report.get("accepted"), coverage={**(report.get("coverage") or {}), "complete": complete(report)})
 
 
 @app.delete("/scans/{scan_id}", tags=["Scans"])
@@ -152,7 +155,7 @@ def overview(user: dict = Depends(get_current_user)):
     tls = [r for r in rows if r["report"]["type"] == "tls"]
     algorithms = Counter(f["vulnerability"] for r in code for f in _real(r["report"]))
     return {
-        "repositories": sorted(({k: r[k] for k in ("id", "target", "score", "created_at")} | {"quantum": sum(f["vulnerability"] in QUANTUM for f in _real(r["report"])), "findings": len(_real(r["report"]))} for r in code), key=lambda r: r["score"]),
+        "repositories": sorted(({k: r[k] for k in ("id", "target", "score", "created_at")} | {"quantum": sum(f["vulnerability"] in QUANTUM for f in _real(r["report"])), "findings": len(_real(r["report"])), "complete": complete(r["report"])} for r in code), key=lambda r: r["score"]),
         "domains": sorted(({k: r[k] for k in ("id", "target", "score", "created_at")} | {"grade": r["report"]["grade"], "pqc": r["report"]["pqc_key_exchange_status"], "group": r["report"].get("pqc_group"),
                            "certificate_days": (r["report"].get("certificate") or {}).get("days_until_expiry")} for r in tls), key=lambda r: r["score"]),
         "algorithms": [{"name": n, "count": c, "quantum": n in QUANTUM} for n, c in algorithms.most_common()],
@@ -196,4 +199,5 @@ def inventory(user: dict = Depends(get_current_user)):
                 add(family, "approved", details["standard"], "", row, len(details["evidence"]), details["evidence"])
     order = ["replace_now", "replace_2030", "unknown", "acceptable", "approved"]
     return {"algorithms": sorted(table.values(), key=lambda e: (order.index(e["status"]), -e["uses"])), "targets": len(rows),
+            "incomplete": sorted(r["target"] for r in rows if r["report"]["type"] == "code" and not complete(r["report"])),
             "note": "From the newest scan of each target. Uses our rules do not recognise are not listed."}

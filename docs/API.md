@@ -18,7 +18,7 @@ Send a token as `Authorization: Bearer <token>`, or an organization key as `X-AP
 | PATCH | `/assets/{asset_id}` | Change name, importance or schedule | Organization permission `scan:run` | `name`? `importance`? `schedule`? |
 | POST | `/assets/{asset_id}/verify` | Check the proof of control | Organization permission `scan:run` |  |
 | POST | `/auth/change-password` | Change the password and end other sessions | Signed in | `current_password` `new_password` |
-| POST | `/auth/delete-account` | Delete the account, its scans, and any organization where it is the only member. | Signed in | `password`? `confirm` |
+| POST | `/auth/delete-account` | Delete the account, its private scans, and any organization where it is the only member. Scans it made for an organization that goes on stay there, without its name. | Signed in | `password`? `confirm` |
 | GET | `/auth/export` | Download own data | Signed in |  |
 | POST | `/auth/forgot-password` | Ask for a reset link | Anyone | `email` |
 | POST | `/auth/google` | Exchange a Google (Firebase) ID token for a QuantumGuard session on the same account system. | Anyone | `id_token` |
@@ -36,7 +36,7 @@ Send a token as `Authorization: Bearer <token>`, or an organization key as `X-AP
 | POST | `/auth/register` | Create an account | Anyone | `email` `password` `name`? |
 | POST | `/auth/resend-verification` | Send the confirmation again | Signed in |  |
 | POST | `/auth/reset-password` | Set a new password with the link | Anyone | `token` `password` |
-| POST | `/auth/verify-email` | Confirm an address | Anyone | `token` |
+| POST | `/auth/verify-email` | Confirm an address | Signed in | `token` |
 | GET | `/badge/{owner}/{repo}` | Score badge as SVG | Anyone |  |
 | POST | `/billing-info` | Plan, next billing date and usage for the billing page. | Signed in with password or Google | `session_id`? |
 | POST | `/check-agility` | How easily can the cryptography be changed? | Anyone. Token or `X-API-Key` raises the limit | `github_url` `github_token`? |

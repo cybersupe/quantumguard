@@ -11,7 +11,7 @@ from api import app, audit, db_cursor, limiter, require
 from core.rbac import Perm
 from services.accounts import not_demo
 from services.scans import _real, get_scan
-from services.store import QUANTUM
+from services.store import QUANTUM, complete
 
 
 class TaskChange(BaseModel):
@@ -25,7 +25,8 @@ class TaskChange(BaseModel):
 @app.get("/plan", tags=["Plan"])
 def read_plan(ctx: dict = Depends(require(Perm.SCAN_READ))):
     with db_cursor() as cur:
-        cur.execute("""SELECT t.*, u.email AS owner_email, u.name AS owner_name, s.id AS scan_id, s.created_at AS scanned_at, s.report->'findings' AS found
+        cur.execute("""SELECT t.*, u.email AS owner_email, u.name AS owner_name, s.id AS scan_id, s.created_at AS scanned_at, s.report->'findings' AS found,
+                              s.report->'coverage' AS coverage, s.report->'findings_truncated' AS findings_truncated
                        FROM plan_tasks t LEFT JOIN users u ON u.id = t.owner_id LEFT JOIN LATERAL (
                            SELECT * FROM scan_history h WHERE h.org_id = t.org_id AND h.target_key = t.target_key AND h.report IS NOT NULL
                            ORDER BY h.created_at DESC LIMIT 1) s ON TRUE
@@ -33,8 +34,9 @@ def read_plan(ctx: dict = Depends(require(Perm.SCAN_READ))):
         tasks = []
         for row in cur.fetchall():
             found = _real({"findings": row.pop("found") or []})
+            whole = complete({"coverage": row.pop("coverage"), "findings_truncated": row.pop("findings_truncated")})
             uses = [f for f in found if f["vulnerability"] == row["algorithm"]]
-            tasks.append({**row, "uses_left": len(uses), "quantum": row["algorithm"] in QUANTUM,
+            tasks.append({**row, "uses_left": len(uses), "uses_complete": whole, "quantum": row["algorithm"] in QUANTUM,
                           "replacement": uses[0].get("replacement", "") if uses else "", "places": [{"file": f["file"], "line": f["line"]} for f in uses[:20]]})
     return {"tasks": tasks}
 

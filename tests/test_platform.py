@@ -59,17 +59,17 @@ def scan(who):
 # ── E-mail ───────────────────────────────────────────────────
 
 def test_verification_link_works_once(client, person, outbox):
-    user = person()
+    user = person(verified=False)
     assert user.call("GET", "/auth/me").json()["email_verified"] is False
     token = token_from(outbox[0])
     assert outbox[0][0] == user.email
-    assert client.post("/auth/verify-email", json={"token": token}).status_code == 200
-    assert client.post("/auth/verify-email", json={"token": token}).status_code == 400
+    assert user.call("POST", "/auth/verify-email", json={"token": token}).status_code == 200
+    assert user.call("POST", "/auth/verify-email", json={"token": token}).status_code == 400
     assert user.call("GET", "/auth/me").json()["email_verified"] is True
 
 
 def test_unverified_people_cannot_join_or_create(person, outbox):
-    user = person()
+    user = person(verified=False)
     assert user.call("POST", "/org/create", json={"name": "Acme"}).status_code == 403
 
 
@@ -78,7 +78,7 @@ def test_reset_ends_old_sessions_and_link_dies(client, person, outbox):
     outbox.clear()
     assert client.post("/auth/forgot-password", json={"email": user.email}).status_code == 200
     token = token_from(outbox[0])
-    assert client.post("/auth/verify-email", json={"token": token}).status_code == 400      # wrong purpose
+    assert user.call("POST", "/auth/verify-email", json={"token": token}).status_code == 400      # wrong purpose
     assert client.post("/auth/reset-password", json={"token": token, "password": "a brand new password"}).status_code == 200
     assert user.call("GET", "/auth/me").status_code == 401
     assert client.post("/auth/login", json={"email": user.email, "password": user.password}).status_code == 401
@@ -194,7 +194,7 @@ def test_google_account_joins_the_same_system(client, google):
 
 
 def test_google_owner_evicts_someone_who_squatted_the_address(client, person, google):
-    squatter = person("victim")
+    squatter = person("victim", verified=False)
     session = google(squatter.email).json()
     assert session["user"]["id"] == squatter.id
     assert squatter.call("GET", "/auth/me").status_code == 401
@@ -248,10 +248,10 @@ def test_overview_and_inventory(person, repo):
 
 
 def test_report_is_mailed_only_to_yourself(client, person, repo, outbox):
-    user = person()
+    user = person(verified=False)
     scan_id = scan(user)
     assert user.call("POST", f"/scans/{scan_id}/email").status_code == 403
-    client.post("/auth/verify-email", json={"token": token_from(outbox[0])})
+    user.call("POST", "/auth/verify-email", json={"token": token_from(outbox[0])})
     outbox.clear()
     assert user.call("POST", f"/scans/{scan_id}/email", json={"to": "other@example.com"}).status_code == 200
     assert [m[0] for m in outbox] == [user.email]
@@ -350,7 +350,7 @@ def test_certificate_alert_fires_once_per_step():
 
 def test_changed_rules_do_not_raise_false_alarms():
     old, new = ({"type": "code", "rules": r, "findings": f} for r, f in ((1, []), (2, [{"id": "x", "vulnerability": "RSA"}])))
-    assert assets._alerts({"target": "a"}, old, new) == [] and compare(old, new)["rules_changed"]
+    assert [a[0] for a in assets._alerts({"target": "a"}, old, new)] == ["rules"] and compare(old, new)["rules_changed"]    # says so, claims nothing
 
 
 def test_monitor_endpoint_needs_its_key(client, monkeypatch):
@@ -408,6 +408,8 @@ def test_owner_must_hand_over_before_leaving(org):
 def test_administration_needs_name_address_and_two_step(client, two_step, person, monkeypatch):
     monkeypatch.setenv("PLATFORM_ADMIN_EMAILS", two_step.email)
     assert person().call("GET", "/admin/summary").status_code == 404
+    with api.db_cursor() as cur:
+        cur.execute("UPDATE users SET email_verified_at = NULL WHERE id = %s", (two_step.id,))
     assert two_step.call("GET", "/admin/summary").status_code == 403
     with api.db_cursor() as cur:
         cur.execute("UPDATE users SET email_verified_at = NOW() WHERE id = %s", (two_step.id,))
@@ -465,7 +467,7 @@ def test_dropped_connections_are_replaced(client):
         one.execute("SELECT 1"), two.execute("SELECT 1")
     with api.db_cursor() as cur:
         cur.execute("SELECT pg_backend_pid() AS me")
-    api.db_pool._used = {k: 0.0 for k in api.db_pool._used}     # as if a long pause went by
+    api.db_pool._last_used = {k: 0.0 for k in api.db_pool._last_used}     # as if a long pause went by
     import psycopg2
     killer = psycopg2.connect(api.DATABASE_URL)
     killer.autocommit = True

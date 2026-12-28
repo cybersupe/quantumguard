@@ -1,11 +1,21 @@
 import { useMemo, useState } from "react";
-import { PQC, INFO, counted, day, findingsCsv, download, isQuantum, nameOf, plural, posture, relatedControls } from "../lib.js";
+import { PQC, INFO, counted, day, findingsCsv, download, isQuantum, nameOf, plural, posture, relatedControls, scoreText } from "../lib.js";
 import { Lifelines, Severity } from "../ui.jsx";
 
 export const Figures = ({ items }) => <dl className="figures">{items.filter(Boolean).map(([k, v, s]) => <div key={k}><dt>{k}</dt><dd>{v}{s && <small>{s}</small>}</dd></div>)}</dl>;
 
 const lifeOf = (id) => isQuantum(id) && id !== "WEAK_KEY_SIZE" ? "replace_2030" : id === "SHA1" ? "sha1" : "ended";
 const CRYPTO = new Set(Object.keys(INFO).filter((k) => !["WEAK_TLS", "HARDCODED_SECRET", "WEAK_RANDOM", "JWT_NONE_ALG"].includes(k)));
+
+/* What the scanner did not read. A partial scan must never look like a clean one. */
+export function Coverage({ of: c, warning }) {
+  if (!c || (c.complete && !c.folders_skipped?.length)) return warning ? <div className="note warn"><p>{warning}</p></div> : null;
+  const more = (c.skipped_count || 0) - (c.skipped?.length || 0);
+  return (<>{!c.complete && <div className="note warn" role="note"><p><strong>This scan is not complete.</strong> {warning || "Some files were not read."}</p>
+    {c.skipped?.length > 0 && <details><summary>Files not read or only partly read ({c.skipped_count})</summary><ul className="file">{c.skipped.map((s) => <li key={s.file + s.reason}>{s.file}: {s.reason}</li>)}{more > 0 && <li>and {more} more</li>}</ul></details>}</div>}
+    {c.complete && warning && <div className="note warn"><p>{warning}</p></div>}
+    {c.folders_skipped?.length > 0 && <details className="small" style={{ marginBottom: "1.25rem" }}><summary>Folders we leave out as other people's or generated code ({c.folders_skipped.length})</summary><p className="file">{c.folders_skipped.join(", ")}</p></details>}</>);
+}
 
 export function CodeReport({ score, report }) {
   const all = report.findings || [], sure = counted(all);
@@ -14,9 +24,10 @@ export function CodeReport({ score, report }) {
   const shown = (filter.low ? all : sure).filter((f) => (!filter.kind || f.vulnerability === filter.kind) && (f.file + nameOf(f.vulnerability)).toLowerCase().includes(filter.text.toLowerCase()));
   const [count, setCount] = useState(100);
   return (<>
-    <Figures items={[["Score", score, "out of 100"], ["To replace for quantum", sure.filter((f) => isQuantum(f.vulnerability)).length], ["Weak today", sure.filter((f) => !isQuantum(f.vulnerability)).length], ["Files read", report.files_scanned ?? "Not recorded"]]} />
-    <p className="strong" style={{ fontSize: "1.1rem" }}>{posture(all)}.</p>
-    {report.warning && <div className="note warn"><p>{report.warning}</p></div>}
+    <Figures items={[["Score", scoreText(score, report.coverage?.complete), report.coverage && !report.coverage.complete ? "out of 100, partial scan" : "out of 100"], ["To replace for quantum", sure.filter((f) => isQuantum(f.vulnerability)).length], ["Weak today", sure.filter((f) => !isQuantum(f.vulnerability)).length], ["Files read", report.files_scanned ?? "Not recorded"]]} />
+    <p className="strong" style={{ fontSize: "1.1rem" }}>{posture(all, report.coverage?.complete !== false)}.</p>
+    <Coverage of={report.coverage} warning={report.warning} />
+    {report.findings_truncated && <div className="note warn"><p>This project has {report.findings_total} findings. We saved the {all.length} most serious ones.</p></div>}
     {groups.some(([id]) => CRYPTO.has(id)) && <section><h2>How long you can keep using what we found</h2>
       <Lifelines small rows={[...groups.filter(([id]) => CRYPTO.has(id)).map(([id, n]) => ({ name: nameOf(id), note: plural(n, "use"), life: lifeOf(id) })), ...(report.accepted || []).filter((a) => a.name !== "TLS 1.3 required").slice(0, 4).map((a) => ({ name: a.name, note: `${plural(a.count, "use")}, fine to keep`, life: "on" }))]} caption="Dates from NIST IR 8547 and NIST's SHA-1 retirement plan." /></section>}
     <section><div className="row between"><h2>Findings</h2><button className="btn plain slim noprint" disabled={!all.length} onClick={() => download("quantumguard-findings.csv", "text/csv", findingsCsv(filter.low ? all : sure))}>Download CSV</button></div>
@@ -24,7 +35,7 @@ export function CodeReport({ score, report }) {
         <select aria-label="Finding type" value={filter.kind} onChange={(e) => setFilter({ ...filter, kind: e.target.value })}><option value="">All types</option>{groups.map(([id]) => <option key={id} value={id}>{nameOf(id)}</option>)}</select>
         <label className="check"><input type="checkbox" checked={filter.low} onChange={(e) => setFilter({ ...filter, low: e.target.checked })} />Show {all.length - sure.length} low-confidence</label></div>}
       {shown.length ? <><table className="table stackable"><thead><tr><th>Severity</th><th>Finding</th><th>Where</th><th>Confidence</th><th>Replace with</th></tr></thead><tbody>{shown.slice(0, count).map((f, i) => <tr key={f.id || i}><td data-label="Severity"><Severity value={f.severity} /></td><td data-label="Finding" title={INFO[f.vulnerability]?.[2]}>{nameOf(f.vulnerability)}{f.hybrid && <div className="quiet small">Probably hybrid with ML-KEM</div>}</td><td data-label="Where" className="file">{f.file}:{f.line}</td><td data-label="Confidence">{f.confidence?.toLowerCase()}</td><td data-label="Replace with">{f.replacement}</td></tr>)}</tbody></table>
-        {shown.length > count && <p style={{ marginTop: "1rem" }}><button className="btn plain slim noprint" onClick={() => setCount(count + 200)}>Show more ({shown.length - count} left)</button></p>}</> : <div className="empty"><p>{all.length ? "Nothing matches this filter." : "No known risks matched. This is not proof that none exist: see what the scanner cannot see in the documentation."}</p></div>}</section>
+        {shown.length > count && <p style={{ marginTop: "1rem" }}><button className="btn plain slim noprint" onClick={() => setCount(count + 200)}>Show more ({shown.length - count} left)</button></p>}</> : <div className="empty"><p>{all.length ? "Nothing matches this filter." : report.coverage?.complete === false ? "Nothing matched in the files we read. The files listed above were not checked." : "No known risks matched. This is not proof that none exist: see what the scanner cannot see in the documentation."}</p></div>}</section>
     {groups.length > 0 && <section><h2>What these findings mean</h2><dl>{groups.map(([id]) => <div key={id} style={{ marginBottom: ".8rem" }}><dt className="strong">{nameOf(id)}</dt><dd style={{ margin: 0 }}>{INFO[id]?.[2]}</dd></div>)}</dl></section>}
     {report.readiness && <section><h2>Post-quantum algorithms</h2><table className="table stackable"><thead><tr><th>Algorithm</th><th>Standard</th><th>Status</th></tr></thead><tbody>{Object.entries(report.readiness.algorithms).map(([name, a]) => <tr key={name}><td data-label="Algorithm" className="strong">{name}</td><td data-label="Standard">{a.standard}</td><td data-label="Status">{a.note}</td></tr>)}</tbody></table></section>}
     {report.accepted?.length > 0 && <section><h2>Good cryptography in use</h2><table className="table stackable"><thead><tr><th>Algorithm</th><th>Standard</th><th className="num">Uses</th><th>First place</th></tr></thead><tbody>{report.accepted.map((a) => <tr key={a.name}><td data-label="Algorithm">{a.name}</td><td data-label="Standard">{a.standard || "No NIST standard"}</td><td data-label="Uses" className="num">{a.count}</td><td data-label="First place" className="file">{a.places[0]?.file}:{a.places[0]?.line}</td></tr>)}</tbody></table></section>}

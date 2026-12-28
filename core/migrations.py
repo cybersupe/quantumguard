@@ -1,5 +1,11 @@
 """Versioned schema changes. Add to the end; never edit one that has shipped."""
 
+from passlib.hash import sha256_crypt
+
+# The hash of a random value that was thrown away. It is valid, so version 3 answers "wrong password".
+LOCKED_HASH = "$5$rounds=535000$MT8NwxbzoCmeOXob$cgJVqtZTDnAMbjg4meAGwiPo7WyspJ5eLG3biCzU0z2"
+assert sha256_crypt.identify(LOCKED_HASH)
+
 MIGRATIONS = [
     ("2026-12-28-platform", """
         ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMPTZ;
@@ -86,6 +92,21 @@ MIGRATIONS = [
             status     TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'contacted', 'closed')),
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+    """),
+    # Version 3 has no second step and checks only hashed_password. While two-step sign-in is on, the real
+    # hash lives in mfa_password_hash and hashed_password holds one that no password matches, so going back
+    # to version 3 locks these accounts instead of letting them in without their second step.
+    ("2026-12-28-audit-fixes", f"""
+        ALTER TABLE users ADD COLUMN mfa_password_hash TEXT;
+        UPDATE users SET mfa_password_hash = hashed_password, hashed_password = '{LOCKED_HASH}' WHERE totp_enabled_at IS NOT NULL;
+        ALTER TABLE users ADD CONSTRAINT mfa_hides_password CHECK (
+            (totp_enabled_at IS NULL) = (mfa_password_hash IS NULL)
+            AND (totp_enabled_at IS NULL OR hashed_password = '{LOCKED_HASH}'));
+
+        -- Invitations from version 3 could be accepted without proving the address. They must be sent again.
+        UPDATE org_invitations SET status = 'cancelled' WHERE status = 'pending';
+
+        DELETE FROM scan_history s WHERE s.org_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = s.org_id);
     """),
 ]
 

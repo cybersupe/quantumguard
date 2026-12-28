@@ -87,11 +87,14 @@ export const INFO = {
 export const nameOf = (id) => INFO[id]?.[0] || id;
 export const isQuantum = (id) => INFO[id]?.[1] === "quantum";
 export const counted = (findings = []) => findings.filter((f) => f.confidence !== "LOW" && !f.is_library_file);
-export const posture = (findings = []) => {
+/* What was not read could only lower a score */
+export const scoreText = (score, complete) => complete === false ? `At most ${score}` : score;
+export const posture = (findings = [], complete = true) => {
   const sure = counted(findings);
   const quantum = sure.filter((f) => isQuantum(f.vulnerability)).length;
   if (quantum) return `${plural(quantum, "use")} of cryptography that quantum computers could break`;
   if (sure.length) return "Weak cryptography found, none of it quantum-specific";
+  if (!findings.length && !complete) return "Nothing matched in the files we could read, and some were not read";
   return findings.length ? "Only low-confidence matches to look at" : "No known risks matched. This is not proof that none exist";
 };
 export const PQC = { supported: "Yes", not_supported: "No", unknown: "Could not tell" };

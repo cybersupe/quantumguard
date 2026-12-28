@@ -9,6 +9,8 @@ import os
 import re
 from typing import Any, Dict, List
 
+from scanner.lines import pieces
+
 _E = {".py", ".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx", ".java", ".go", ".rs", ".c", ".cpp", ".cc", ".h", ".hpp"}
 
 # name -> (kind for CycloneDX, functions, NIST quantum security category, standard, pattern)
@@ -45,10 +47,11 @@ def accepted_algorithms(directory: str) -> List[Dict[str, Any]]:
                 continue
             with open(path, encoding="utf-8", errors="ignore") as handle:
                 for number, line in enumerate(handle, 1):
-                    if len(line) > 500 or _COMMENT.match(line):
+                    if _COMMENT.match(line):
                         continue
+                    parts = pieces(line)
                     for algorithm, pattern in _COMPILED.items():
-                        if pattern.search(line):
+                        if any(pattern.search(part) for part in parts):
                             entry = found.setdefault(algorithm, {"name": algorithm, "standard": ACCEPTED[algorithm][3], "count": 0, "places": []})
                             entry["count"] += 1
                             if len(entry["places"]) < _MAX_PLACES:

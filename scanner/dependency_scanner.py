@@ -691,6 +691,7 @@ def scan_dependencies(directory: str) -> dict:
     manifests_info = []
     total_packages = 0
     safe_detected  = []
+    unread         = []
 
     for root, dirs, files in os.walk(directory):
         # Skip common non-source directories
@@ -708,16 +709,18 @@ def scan_dependencies(directory: str) -> dict:
             rel_path = os.path.relpath(filepath, directory)
             ecosystem, parser = MANIFEST_PARSERS[fname_lower]
 
+            # A manifest we cannot read is reported, never counted as clean
             try:
+                if os.path.islink(filepath):
+                    continue
+                if os.path.getsize(filepath) > 1024 * 1024:
+                    raise ValueError("larger than 1 MB")
                 with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
                     content = f.read()
-            except OSError:
-                continue
-
-            try:
                 packages = parser(content)
-            except Exception:
-                packages = []
+            except Exception as exc:
+                unread.append({"file": rel_path, "reason": str(exc) if isinstance(exc, ValueError) and "1 MB" in str(exc) else f"could not be read ({type(exc).__name__})"})
+                continue
 
             total_packages += len(packages)
             pkg_count = len(packages)
@@ -783,6 +786,7 @@ def scan_dependencies(directory: str) -> dict:
         "findings":                findings,
         "manifests_scanned":       manifests_info,
         "safe_libraries_detected": list(set(safe_detected)),
+        "manifests_not_read":      unread,
     }
 
 
@@ -792,6 +796,8 @@ def generate_dependency_score_explanation(result: dict) -> list:
     sev = result["severity_summary"]
     findings = result["findings"]
 
+    if result.get("manifests_not_read"):
+        lines.append(f"{len(result['manifests_not_read'])} dependency file(s) could not be read, so this result is not complete.")
     if result["vulnerable_count"] == 0:
         lines.append("No library on our list was found.")
         return lines

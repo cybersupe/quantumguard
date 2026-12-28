@@ -30,6 +30,7 @@ export default function Shell() {
     </aside>
     <main className="main" id="content">
       {me?.is_demo && <div className="note"><p><strong>Demo with sample data.</strong> You can look at everything but not change it. <Link to="/register">Create a free account</Link> to use your own.</p></div>}
+      {me && !me.is_demo && !me.email_verified && !me.email_ready && <div className="note warn"><p>Your e-mail address is not confirmed, so you cannot create or join an organization yet. We cannot send e-mail at the moment. To confirm it, sign out and choose "Continue with Google" with the same address. Your scans stay in this account.</p></div>}
       {me && !me.is_demo && !me.email_verified && me.email_ready && <div className="note warn"><p>Confirm your e-mail address to create or join an organization. We sent a link to {me.email}. <button className="linkish" disabled={mail.busy} onClick={() => mail.run(() => call("/auth/resend-verification", { method: "POST" }))}>Send it again</button></p><Outcome of={mail} /></div>}
       <Outlet />
     </main></div>);

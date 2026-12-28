@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 import api
 from api import app, audit, db_cursor, get_current_user, limiter
 from core import mailer, totp
+from core.migrations import LOCKED_HASH
 
 HOURS = {"verify": 48, "reset": 1}
 
@@ -28,9 +29,25 @@ def not_demo(user: dict) -> None:
 
 
 def need_verified(user: dict) -> None:
-    """Only enforced once e-mail works, otherwise nobody could ever pass."""
-    if mailer.configured() and not user.get("email_verified_at"):
-        raise HTTPException(status_code=403, detail="Confirm your e-mail address first. We can send the link again from Settings.")
+    """Sharing data with others needs a proven address, always. Without outgoing e-mail, Google sign-in is the only proof."""
+    if not user.get("email_verified_at"):
+        raise HTTPException(status_code=403, detail="Confirm your e-mail address first. We can send the link again from Settings." if mailer.configured() else
+                            "Your e-mail address must be confirmed first. We cannot send e-mail yet, but signing in with Google for the same address confirms it.")
+
+
+def password_hash(user: dict) -> str:
+    """The hash to check. With two-step sign-in on, the usual column is locked: see core/migrations.py."""
+    return user.get("mfa_password_hash") or user["hashed_password"]
+
+
+def set_password(cur, user_id: str, new_hash: str) -> None:
+    cur.execute("""UPDATE users SET mfa_password_hash = CASE WHEN totp_enabled_at IS NULL THEN NULL ELSE %(h)s END,
+                          hashed_password = CASE WHEN totp_enabled_at IS NULL THEN %(h)s ELSE hashed_password END WHERE id = %(u)s""", {"h": new_hash, "u": user_id})
+
+
+def drop_two_step(cur, user_id: str) -> None:
+    cur.execute("""UPDATE users SET hashed_password = COALESCE(mfa_password_hash, hashed_password), mfa_password_hash = NULL,
+                          totp_secret = NULL, totp_enabled_at = NULL, recovery_hashes = '{}' WHERE id = %s""", (user_id,))
 
 
 def _digest(token: str) -> str:
@@ -114,10 +131,14 @@ class ProfileBody(BaseModel):
 
 @app.post("/auth/verify-email", tags=["Auth"])
 @limiter.limit("30/hour")
-def verify_email(request: Request, body: TokenBody):
+def verify_email(request: Request, body: TokenBody, user: dict = Depends(get_current_user)):
+    """The link works only for the person signed in to that account. Otherwise someone could register
+    an address they do not own and wait for its owner to press the link."""
     need_db()
     with db_cursor() as cur:
         user_id = _use_token(cur, body.token, "verify")
+        if user_id != user["id"]:
+            raise HTTPException(status_code=403, detail="This link belongs to another account. Sign in to that account, then open the link again.")
         cur.execute("UPDATE users SET email_verified_at = COALESCE(email_verified_at, NOW()) WHERE id = %s", (user_id,))
     audit(request, "auth.email_verified", {"id": user_id})
     return {"message": "Your e-mail address is confirmed."}
@@ -154,9 +175,12 @@ def reset_password(request: Request, body: ResetBody):
     with db_cursor() as cur:
         user_id = _use_token(cur, body.token, "reset")
         # Receiving the mail also proves the address. Every old session ends.
-        cur.execute("""UPDATE users SET hashed_password = %s, password_set = TRUE, token_version = token_version + 1,
-                              email_verified_at = COALESCE(email_verified_at, NOW()) WHERE id = %s""",
-                    (api.hash_password(body.password), user_id))
+        cur.execute("SELECT email_verified_at FROM users WHERE id = %s FOR UPDATE", (user_id,))
+        if cur.fetchone()["email_verified_at"] is None:
+            drop_two_step(cur, user_id)      # set up by someone who had not proven the address
+        set_password(cur, user_id, api.hash_password(body.password))
+        cur.execute("""UPDATE users SET password_set = TRUE, token_version = token_version + 1,
+                              email_verified_at = COALESCE(email_verified_at, NOW()) WHERE id = %s""", (user_id,))
     audit(request, "auth.password_reset", {"id": user_id})
     return {"message": "Your password is changed. Sign in with the new one."}
 
@@ -193,9 +217,9 @@ def google_sign_in(request: Request, body: GoogleBody):
         # Someone may have registered this address without owning it. Google proves who does,
         # so the unproven password, its sessions and its two-step setup are thrown away.
         with db_cursor() as cur:
-            cur.execute("""UPDATE users SET hashed_password = %s, password_set = FALSE, token_version = token_version + 1,
-                                  email_verified_at = NOW(), totp_secret = NULL, totp_enabled_at = NULL, recovery_hashes = '{}'
-                           WHERE id = %s""", (api.hash_password(secrets.token_urlsafe(32)), user["id"]))
+            drop_two_step(cur, user["id"])
+            set_password(cur, user["id"], api.hash_password(secrets.token_urlsafe(32)))
+            cur.execute("UPDATE users SET password_set = FALSE, token_version = token_version + 1, email_verified_at = NOW() WHERE id = %s", (user["id"],))
         audit(request, "auth.google_claimed_address", user)
     return finish_login(request, api.db_get_user(email), "google")
 
@@ -256,7 +280,7 @@ def mfa_login(request: Request, body: MfaLoginBody):
 
 
 def _confirm_password(request: Request, user: dict, password: str) -> None:
-    if user.get("password_set") and not api.verify_password(password, user["hashed_password"]):
+    if user.get("password_set") and not api.verify_password(password, password_hash(user)):
         audit(request, "auth.password_check", user, outcome="denied")
         raise HTTPException(status_code=403, detail="That password is not right.")
 
@@ -282,9 +306,13 @@ def mfa_enable(request: Request, body: CodeBody, user: dict = Depends(get_curren
     _check_code(user["id"], body.code)
     codes, hashes = totp.new_recovery_codes()
     with db_cursor() as cur:
-        cur.execute("""UPDATE users SET totp_enabled_at = NOW(), recovery_hashes = %s, token_version = token_version + 1
-                       WHERE id = %s RETURNING *""", (hashes, user["id"]))
-        user = dict(cur.fetchone())
+        cur.execute("""UPDATE users SET totp_enabled_at = NOW(), recovery_hashes = %s, token_version = token_version + 1,
+                              mfa_password_hash = hashed_password, hashed_password = %s
+                       WHERE id = %s AND totp_enabled_at IS NULL RETURNING *""", (hashes, LOCKED_HASH, user["id"]))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="Two-step sign-in is already on.")
+        user = dict(row)
     audit(request, "auth.mfa_on", user)
     return {"recovery_codes": codes, "session": api._session(user)}
 
@@ -297,7 +325,7 @@ def mfa_disable(request: Request, body: CodeBody, user: dict = Depends(get_curre
         raise HTTPException(status_code=409, detail="Two-step sign-in is already off.")
     _check_code(user["id"], body.code)
     with db_cursor() as cur:
-        cur.execute("UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL, recovery_hashes = '{}' WHERE id = %s", (user["id"],))
+        drop_two_step(cur, user["id"])
     audit(request, "auth.mfa_off", user)
     return {"message": "Two-step sign-in is off."}
 
@@ -338,7 +366,7 @@ def export_my_data(request: Request, user: dict = Depends(get_current_user)):
     with db_cursor() as cur:
         cur.execute("SELECT id, email, name, plan, created_at, email_verified_at, email_alerts FROM users WHERE id = %s", (user["id"],))
         profile = dict(cur.fetchone())
-        cur.execute("SELECT target, scan_type, score, findings, created_at, report FROM scan_history WHERE user_id = %s ORDER BY created_at", (user["id"],))
+        cur.execute("SELECT target, scan_type, score, findings, created_at, report FROM scan_history WHERE user_id = %s AND org_id IS NULL ORDER BY created_at", (user["id"],))
         scans = [dict(r) for r in cur.fetchall()]
         cur.execute("SELECT at, action, outcome, ip FROM audit_log WHERE actor_id = %s ORDER BY id DESC LIMIT 5000", (user["id"],))
         events = [dict(r) for r in cur.fetchall()]
@@ -349,7 +377,8 @@ def export_my_data(request: Request, user: dict = Depends(get_current_user)):
 @app.post("/auth/delete-account", tags=["Auth"])
 @limiter.limit("5/hour")
 def delete_account(request: Request, body: DeleteBody, user: dict = Depends(get_current_user)):
-    """Delete the account, its scans, and any organization where it is the only member."""
+    """Delete the account, its private scans, and any organization where it is the only member.
+    Scans it made for an organization that goes on stay there, without its name."""
     need_db(), not_demo(user), _confirm_password(request, user, body.password)
     if body.confirm.lower().strip() != user["email"]:
         raise HTTPException(status_code=400, detail="Type your e-mail address exactly to confirm.")
@@ -360,6 +389,9 @@ def delete_account(request: Request, body: DeleteBody, user: dict = Depends(get_
                        WHERE o.owner_id = %s LIMIT 1""", (user["id"], user["id"]))
         if cur.fetchone():
             raise HTTPException(status_code=409, detail="Your organization has other members. Remove them or transfer it first.")
+        cur.execute("DELETE FROM scan_history WHERE org_id IN (SELECT id FROM organizations WHERE owner_id = %s)", (user["id"],))
+        cur.execute("UPDATE scan_history SET user_id = NULL, user_email = 'former member' WHERE user_id = %s AND org_id IS NOT NULL", (user["id"],))
+        cur.execute("UPDATE api_keys SET revoked_at = NOW() WHERE created_by = %s AND revoked_at IS NULL", (user["id"],))
         cur.execute("DELETE FROM users WHERE id = %s", (user["id"],))
     audit(request, "auth.delete_account", user)
     return {"message": "Your account is deleted."}

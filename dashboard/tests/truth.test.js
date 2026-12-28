@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
-import { INFO, counted, findingsCsv, nameOf, posture, relatedControls } from "../src/lib.js";
+import { INFO, counted, findingsCsv, nameOf, posture, relatedControls, scoreText } from "../src/lib.js";
 import { META } from "../src/site/meta.js";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -22,6 +22,9 @@ test("wording follows the findings, not the score", () => {
   expect(posture([])).toMatch(/not proof/);
   expect(posture([{ vulnerability: "RSA", confidence: "MEDIUM" }])).toMatch(/^1 use of cryptography that quantum/);
   expect(posture([{ vulnerability: "MD5", confidence: "HIGH" }])).toMatch(/^Weak/);
+  expect(posture([], false)).toMatch(/some were not read/);
+  expect(scoreText(100, false)).toBe("At most 100");
+  expect(scoreText(100, null)).toBe(100);
   expect(posture([{ vulnerability: "RSA", confidence: "LOW" }])).toMatch(/low-confidence/);
   expect(counted([{ vulnerability: "RSA", confidence: "HIGH", is_library_file: true }])).toEqual([]);
 });

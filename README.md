@@ -173,7 +173,7 @@ Or copy `.env.example` to `.env` and run `docker compose up`. More: [docs/DEVELO
 
 ## Documents
 
-[User guide](docs/USER-GUIDE.md), [developer guide](docs/DEVELOPER.md), [API](docs/API.md), [accuracy](docs/ACCURACY.md), [deployment](docs/DEPLOYMENT.md), [readiness and known issues](docs/READINESS.md), [roadmap](docs/ROADMAP.md), [changes](CHANGELOG.md)
+[User guide](docs/USER-GUIDE.md), [developer guide](docs/DEVELOPER.md), [API](docs/API.md), [accuracy](docs/ACCURACY.md), [deployment](docs/DEPLOYMENT.md), [audit fixes](docs/AUDIT-FIXES.md), [readiness and known issues](docs/READINESS.md), [roadmap](docs/ROADMAP.md), [changes](CHANGELOG.md)
 
 ---
 

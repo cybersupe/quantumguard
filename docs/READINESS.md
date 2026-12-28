@@ -1,17 +1,17 @@
 # Readiness for release: 4.0.0
 
-December 28, 2026. **Verdict: the software is ready for a supervised beta release. It is not ready for paying customers.**
+December 28, 2026. **Verdict: waiting for independent verification of the fixes in AUDIT-FIXES.md. Do not release before that. It is not ready for paying customers.**
 
 ## Test evidence
 
-Run on December 28, 2026 on branch `v4/platform`, on a Linux test machine with PostgreSQL 16.
+Run on December 28, 2026 on branch `v4/audit-fixes`, on a Linux test machine with PostgreSQL 16.
 
 | Check | Result |
 |---|---|
-| Backend: unit, integration, security, tenant separation | 192 passed, none skipped |
+| Backend: unit, integration, security, tenant separation | 221 passed, none skipped |
 | Frontend unit tests | 7 passed |
-| Browser: 27 pages at three sizes, WCAG A and AA rules by axe, all internal links, full sign-up-to-delete journey | 188 checks, 0 problems |
-| Deliberate faults put into the code | 6 of 6 caught |
+| Browser: 27 pages at three sizes, WCAG A and AA rules by axe, all internal links, full sign-up-to-delete journey | 193 checks, 0 problems |
+| Regression tests run against the audited code | The first 24 all failed there, as they should |
 | Known vulnerabilities in dependencies (pip-audit, npm audit) | 0 and 0 |
 | Upgrade of a 3.0.0 database, return to 3.0.0 | Both worked |
 | Backup and restore, compared by row counts | Matched |
@@ -30,8 +30,11 @@ Automatic accessibility checks find only part of the problems. Nobody has tested
 
 ## Must happen before the release
 
+Without Zoho, only people who sign in with Google can use organizations, because nobody else can confirm an address. Google sign-in needs `FIREBASE_PROJECT_ID`. With neither, organizations cannot be used.
+
 | | Who |
 |---|---|
+| Independent verification of the audit fixes | Outside reviewer |
 | Backup of the live database, restored once | Founder |
 | Decision about the database after January 27, 2027 | Founder |
 | Zoho, Firebase and administrator settings (DEPLOYMENT.md) | Founder |
@@ -58,6 +61,6 @@ Automatic accessibility checks find only part of the problems. Nobody has tested
 | Tenant separation is in the application, not also in the database | One bug could be enough to leak | Tests on each route; roadmap 3 |
 | Limits are per server process without Redis | Limits double with two processes | Set `RATE_LIMIT_STORAGE_URI` |
 | The sign-in token is kept in browser storage | A script attack could read it | Strict CSP; roadmap 4 |
-| A lost phone and lost recovery codes need manual help | Slow for the user | Check identity, then reset in the database |
+| A lost phone and lost recovery codes need manual help | Slow for the user | Check identity, then clear `totp_enabled_at`, `totp_secret` and `mfa_password_hash` together, moving that hash back to `hashed_password` |
 | No single sign-on | Larger firms may require it | Roadmap 7 |
 | Scans run inside the web request | Very large repositories time out | Size limits; roadmap 5 |

@@ -5,6 +5,8 @@ import uuid
 
 import pytest
 
+collect_ignore = ["test_vulnerable.py"]      # a sample for the scanner, not a test
+
 TEST_DB = os.getenv("TEST_DATABASE_URL", "")
 os.environ.update(JWT_SECRET_KEY="test-only-" + "x" * 40, DATABASE_URL=TEST_DB, ENVIRONMENT="test",
                   QUOTA_ANONYMOUS="1000", QUOTA_FREE="1000", STRIPE_WEBHOOK_SECRET="whsec_test_only",
@@ -33,11 +35,14 @@ def fresh_limits():
 
 
 class Person:
-    def __init__(self, client, name="user"):
+    def __init__(self, client, name="user", verified=True):
         self.client, self.email = client, f"{name}-{uuid.uuid4().hex[:8]}@example.com"
         self.password = "correct horse battery"
         body = client.post("/auth/register", json={"email": self.email, "password": self.password}).json()
         self.token, self.id = body["access_token"], body["user"]["id"]
+        if verified and TEST_DB:
+            with api.db_cursor() as cur:
+                cur.execute("UPDATE users SET email_verified_at = NOW() WHERE id = %s", (self.id,))
         api.limiter.reset()
 
     @property
@@ -50,7 +55,7 @@ class Person:
 
 @pytest.fixture
 def person(client):
-    return lambda name="user": Person(client, name)
+    return lambda name="user", verified=True: Person(client, name, verified)
 
 
 @pytest.fixture

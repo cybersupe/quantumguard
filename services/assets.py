@@ -17,7 +17,7 @@ from core import mailer
 from core.netguard import BlockedTarget, normalize_domain, parse_github_url
 from core.rbac import Perm
 from services.accounts import need_db, need_verified, not_demo
-from services.store import code_report, compare, dumps, target_key, tls_report
+from services.store import code_report, compare, complete, dumps, target_key, tls_report
 
 logger = logging.getLogger("quantumguard")
 MAX_ASSETS = int(os.getenv("MAX_ASSETS_PER_ORG", "25"))
@@ -171,11 +171,15 @@ def _alerts(asset: dict, old: dict | None, new: dict) -> list[tuple[str, str, st
             changed = compare(old, new)["changes"]
             if changed:
                 out.append(("tls", f"TLS settings changed on {asset['target']}", "; ".join(f"{c['field']}: {c['before']} to {c['after']}" for c in changed)))
-    elif old and old.get("rules") == new.get("rules"):
+    elif old and old.get("rules") != new.get("rules"):
+        out.append(("rules", f"Detection rules changed for {asset['target']}", "This scan used newer rules, so it is not compared with the last one. Open the report to review it."))
+    elif old:
         added = [f for f in compare(old, new)["added"] if f.get("confidence") != "LOW" and not f.get("is_test_file")]
         if added:
             names = ", ".join(sorted({f["vulnerability"] for f in added}))
             out.append(("findings", f"{len(added)} new finding{'s' if len(added) != 1 else ''} in {asset['target']}", f"Found: {names}."))
+        if complete(old) and not complete(new):
+            out.append(("coverage", f"The check of {asset['target']} was not complete", "Some files were not read, so problems in them would not be noticed. The report lists them."))
     return out
 
 
@@ -257,6 +261,7 @@ def _loop() -> None:
     while not _stop.wait(3600):        # checks are daily or weekly; let the database sleep in between
         try:
             run_due()
+            tidy()          # also here, so old data goes even when no outside timer is set up
         except Exception as exc:
             logger.error("monitor loop: %s", type(exc).__name__)
 

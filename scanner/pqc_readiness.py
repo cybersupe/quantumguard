@@ -9,6 +9,8 @@ import os
 import re
 from typing import Any, Dict, List
 
+from scanner.lines import pieces
+
 _EXTENSIONS = {".py", ".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx", ".java", ".go", ".rs",
                ".c", ".cpp", ".cc", ".h", ".hpp"}
 _MAX_BYTES = 1024 * 1024
@@ -42,8 +44,7 @@ _COMMENT = re.compile(r"^\s*(?:#(?!include)|//|/?\*)")
 
 def uses_ml_kem(path: str) -> bool:
     with open(path, encoding="utf-8", errors="ignore") as handle:
-        return any(_FAMILIES["ML-KEM"]["final"].search(line) and not _COMMENT.match(line)
-                   for line in handle if len(line) <= 500)
+        return any(_FAMILIES["ML-KEM"]["final"].search(part) for line in handle if not _COMMENT.match(line) for part in pieces(line))
 
 
 def assess_pqc_readiness(directory: str, findings: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -64,11 +65,12 @@ def assess_pqc_readiness(directory: str, findings: List[Dict[str, Any]]) -> Dict
                 continue
             with open(path, encoding="utf-8", errors="ignore") as handle:
                 for number, line in enumerate(handle, 1):
-                    if len(line) > 500 or _COMMENT.match(line):
+                    if _COMMENT.match(line):
                         continue
+                    parts = pieces(line)
                     for family, spec in _FAMILIES.items():
                         for form in ("final", "draft"):
-                            match = spec[form].search(line)
+                            match = next((m for m in map(spec[form].search, parts) if m), None)
                             if not match:
                                 continue
                             if len(evidence[family][form]) < _MAX_EVIDENCE:

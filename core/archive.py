@@ -7,6 +7,7 @@ import zipfile
 MAX_MEMBERS = 20_000
 MAX_TOTAL_BYTES = 150 * 1024 * 1024
 MAX_MEMBER_BYTES = 20 * 1024 * 1024
+STUB_BYTES = 2 * 1024 * 1024
 _CHUNK = 64 * 1024
 
 
@@ -51,4 +52,5 @@ def safe_extract(archive: zipfile.ZipFile, target_dir: str) -> None:
         except (OSError, NotImplementedError) as exc:
             raise UnsafeArchive("Invalid ZIP") from exc
         if written > MAX_MEMBER_BYTES:
-            os.unlink(destination)
+            # Keep a stub that is still over the scanner's limit, so the scanner reports the file as skipped
+            os.truncate(destination, STUB_BYTES)

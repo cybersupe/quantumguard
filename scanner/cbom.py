@@ -50,7 +50,7 @@ def _algorithm(ref: str, name: str, primitive: str, functions: List[str], level:
 
 
 def generate_cbom(findings: list, repo: str = "", score: int = 0, readiness: Optional[dict] = None,
-                  accepted: Optional[list] = None) -> dict:
+                  accepted: Optional[list] = None, coverage: Optional[dict] = None) -> dict:
     """Build the CBOM from scan_directory() findings and assess_pqc_readiness() output."""
     app_ref = "scanned-application"
     grouped: Dict[str, list] = {}
@@ -126,7 +126,9 @@ def generate_cbom(findings: list, repo: str = "", score: int = 0, readiness: Opt
             "tools": {"components": [{"type": "application", "name": "QuantumGuard", "version": "4.0.0",
                                       "supplier": {"name": "Mangsri QuantumGuard LLC"}}]},
             "component": {"type": "application", "name": repo or "scanned-repository", "bom-ref": app_ref},
-            "properties": [_prop("quantumguard:score", score), _prop("quantumguard:total_findings", len(findings))],
+            "properties": [_prop("quantumguard:score", score), _prop("quantumguard:total_findings", len(findings)),
+                           _prop("quantumguard:complete", "unknown" if coverage is None else "yes" if coverage.get("complete") else "no"),
+                           _prop("quantumguard:files-not-read", (coverage or {}).get("skipped_count", 0))],
         },
         "components": components, "vulnerabilities": vulnerabilities,
     }
