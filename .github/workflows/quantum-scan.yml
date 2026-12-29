@@ -94,6 +94,26 @@ jobs:
       - name: Audit Python dependencies
         run: pip-audit -r requirements.txt
 
+  browser-tests:
+    name: Browser Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Back, Forward, Refresh, direct addresses and a real scan
+        run: |
+          pip install -r requirements.txt playwright
+          (cd dashboard && npm ci && CI=false REACT_APP_API_URL=http://127.0.0.1:8098 npm run build)
+          export JWT_SECRET_KEY="$(openssl rand -hex 32)" ENVIRONMENT=test CORS_ORIGINS=http://127.0.0.1:3998
+          python -m uvicorn main:app --port 8098 &
+          sleep 8
+          python tests/e2e/navigation.py
+
   docker-build:
     name: Build and Start Container
     runs-on: ubuntu-latest

@@ -60,66 +60,12 @@ const C = {
   medium:       "#eab308",
 };
 
-const SCAN_STEPS = [
-  "Initializing scan engine...", "Connecting to target...", "Analyzing file structure...",
-  "Running vulnerability checks...", "Calculating risk score...", "Generating threat report...",
-];
-
-const SCAN_LOG_PHASES = [
-  { step: "Initializing scan engine...", logs: [
-    { type: "info",    text: "QuantumGuard engine v3.0 starting up" },
-    { type: "info",    text: "Loading NIST FIPS 203/204/205 signature database" },
-    { type: "success", text: "Vulnerability pattern library loaded — 58 patterns active" },
-    { type: "info",    text: "Initializing AST parser for multi-language support" },
-  ]},
-  { step: "Connecting to target...", logs: [
-    { type: "info",    text: "Resolving repository URL..." },
-    { type: "info",    text: "Authenticating with GitHub API" },
-    { type: "success", text: "Repository access confirmed" },
-    { type: "info",    text: "Cloning into temporary workspace..." },
-    { type: "success", text: "Clone complete — ready to scan" },
-  ]},
-  { step: "Analyzing file structure...", logs: [
-    { type: "info",    text: "Walking directory tree..." },
-    { type: "info",    text: "Detected languages: Python, JavaScript, Java" },
-    { type: "info",    text: "Indexing 47 source files across 12 directories" },
-    { type: "warn",    text: "Skipping node_modules/ (excluded by default)" },
-    { type: "success", text: "File index complete — 47 files queued for analysis" },
-  ]},
-  { step: "Running vulnerability checks...", logs: [
-    { type: "info",    text: "Scanning auth/ ..." },
-    { type: "critical",text: "CRITICAL  RSA-2048 detected → auth/keypair.js:14" },
-    { type: "info",    text: "Scanning crypto/ ..." },
-    { type: "critical",text: "CRITICAL  ECC P-256 detected → crypto/sign.py:7" },
-    { type: "info",    text: "Scanning tls/ ..." },
-    { type: "warn",    text: "HIGH      DH-2048 key exchange → tls/handshake.java:33" },
-    { type: "info",    text: "Scanning utils/ ..." },
-    { type: "warn",    text: "MEDIUM    MD5 hash usage → utils/checksum.js:19" },
-    { type: "info",    text: "Scanning remaining 43 files..." },
-    { type: "success", text: "Vulnerability sweep complete — 4 findings" },
-  ]},
-  { step: "Calculating risk score...", logs: [
-    { type: "info",    text: "Applying NIST SP 800-53 control mapping" },
-    { type: "info",    text: "Weighting: CRITICAL ×3.0 · HIGH ×2.0 · MEDIUM ×1.0" },
-    { type: "info",    text: "Computing penalty function..." },
-    { type: "warn",    text: "Score penalty: 2 critical findings (-34 pts)" },
-    { type: "success", text: "Quantum Readiness Score calculated: 42 / 100" },
-  ]},
-  { step: "Generating threat report...", logs: [
-    { type: "info",    text: "Building NIST control compliance matrix" },
-    { type: "info",    text: "Generating CRYSTALS-Kyber migration guidance" },
-    { type: "info",    text: "Compiling PDF-ready report structure" },
-    { type: "success", text: "Score explanation generated — 5 lines" },
-    { type: "success", text: "Scan summary ready — all modules complete" },
-    { type: "success", text: "✓ Scan complete in 8.3s" },
-  ]},
-];
-
 // ── Sidebar ──────────────────────────────────────────────────
 function Sidebar({ active, setActive, user, plan, onLogin, onLogout, onUpgrade, onManageBilling, open, onClose }) {
   const { jwtUser } = useAuth();
   const displayUser = jwtUser || user;
   const navItems = [
+    { id: "home",      icon: "🏠", label: "Home" },
     { id: "scan",      icon: "⚡", label: "Scanner" },
     { id: "agility",   icon: "🔬", label: "Agility Checker" },
     { id: "tls",       icon: "🔐", label: "TLS Analyzer" },
@@ -142,18 +88,18 @@ function Sidebar({ active, setActive, user, plan, onLogin, onLogout, onUpgrade, 
         boxShadow: "4px 0 24px rgba(0,0,0,0.4)",
       }}>
         <div style={{ padding: "20px", borderBottom: `1px solid ${C.sidebarBorder}` }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <button aria-label="QuantumGuard home" onClick={() => { setActive("home"); onClose(); }} style={{ display: "flex", alignItems: "center", gap: 10, background: "transparent", border: "none", padding: 0, cursor: "pointer", textAlign: "left" }}>
             <div style={{ width: 38, height: 38, borderRadius: 10, background: "linear-gradient(135deg,#22c55e,#16a34a)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18, boxShadow: "0 0 16px rgba(34,197,94,0.4)" }}>⚛</div>
             <div>
               <div style={{ fontSize: 16, fontWeight: 700, color: C.text }}><span style={{ color: C.green }}>Quantum</span>Guard</div>
               <div style={{ fontSize: 10, color: C.muted, letterSpacing: "0.05em", textTransform: "uppercase" }}>Security Platform</div>
             </div>
-          </div>
+          </button>
         </div>
         <nav style={{ flex: 1, padding: "12px" }}>
           {navItems.map(item => (
-            <div key={item.id} onClick={() => { setActive(item.id); onClose(); }} style={{
-              display: "flex", alignItems: "center", gap: 10, padding: "10px 12px",
+            <button key={item.id} aria-current={active === item.id ? "page" : undefined} onClick={() => { setActive(item.id); onClose(); }} style={{
+              width: "100%", border: "none", fontFamily: "inherit", textAlign: "left", display: "flex", alignItems: "center", gap: 10, padding: "10px 12px",
               borderRadius: 8, marginBottom: 2, cursor: "pointer",
               background: active === item.id ? "linear-gradient(90deg,rgba(34,197,94,0.15),rgba(34,197,94,0.05))" : "transparent",
               color: active === item.id ? C.green : C.muted,
@@ -164,16 +110,9 @@ function Sidebar({ active, setActive, user, plan, onLogin, onLogout, onUpgrade, 
               <span style={{ fontSize: 15 }}>{item.icon}</span>
               <span style={{ fontSize: 13 }}>{item.label}</span>
               {active === item.id && <div style={{ marginLeft: "auto", width: 6, height: 6, borderRadius: "50%", background: C.green, boxShadow: `0 0 6px ${C.green}` }} />}
-            </div>
+            </button>
           ))}
         </nav>
-        <div style={{ padding: "10px 16px", margin: "0 12px 12px", borderRadius: 8, background: "rgba(34,197,94,0.06)", border: "1px solid rgba(34,197,94,0.2)" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <div style={{ width: 7, height: 7, borderRadius: "50%", background: C.green, boxShadow: `0 0 6px ${C.green}` }} />
-            <span style={{ fontSize: 11, color: C.green, fontWeight: 600 }}>API Online</span>
-          </div>
-          <div style={{ fontSize: 9, color: C.muted, marginTop: 2 }}>quantumguard-api.onrender.com</div>
-        </div>
         <div style={{ padding: "14px 16px", borderTop: `1px solid ${C.sidebarBorder}` }}>
           {displayUser ? (
             <div>
@@ -212,11 +151,10 @@ function Sidebar({ active, setActive, user, plan, onLogin, onLogout, onUpgrade, 
 }
 
 // ── TopBar ────────────────────────────────────────────────────
-function TopBar({ title, user, onLogin, onLogout, onHamburger }) {
+function TopBar({ title, user, onLogin, onLogout, onHome }) {
   return (
-    <div style={{ height: 56, background: C.topbar, borderBottom: `1px solid ${C.sidebarBorder}`, display: "flex", alignItems: "center", padding: "0 20px", gap: 12, boxShadow: "0 1px 12px rgba(0,0,0,0.3)" }}>
-      <button onClick={onHamburger} style={{ background: "transparent", border: "none", color: C.muted, cursor: "pointer", fontSize: 20, padding: "0 4px" }} className="hamburger-top">☰</button>
-      <span style={{ color: C.muted, fontSize: 13 }}>QuantumGuard</span>
+    <div className="topbar" style={{ height: 56, background: C.topbar, borderBottom: `1px solid ${C.sidebarBorder}`, display: "flex", alignItems: "center", padding: "0 20px", gap: 12, boxShadow: "0 1px 12px rgba(0,0,0,0.3)" }}>
+      <button onClick={onHome} style={{ background: "transparent", border: "none", padding: 0, cursor: "pointer", color: C.muted, fontSize: 13 }}>QuantumGuard</button>
       <span style={{ color: C.green, fontSize: 13 }}>›</span>
       <span style={{ color: C.text, fontSize: 14, fontWeight: 600 }}>{title}</span>
       <div className="topbar-right" style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 12 }}>
@@ -796,8 +734,6 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
   const [showToken, setShowToken] = useState(false);
   const [file, setFile] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [stepIndex, setStepIndex] = useState(0);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [filter, setFilter] = useState("ALL");
@@ -821,54 +757,23 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
   const [expandedFindings, setExpandedFindings] = useState({});
   const [showUpgrade, setShowUpgrade] = useState(false);
   const [upgradeLoading, setUpgradeLoading] = useState(false);
-  const intervalRef = useRef(null);
-  const logTimers = useRef([]);
-  const logEndRef = useRef(null);
   const resultsRef = useRef(null);
   const [scanLogs, setScanLogs] = useState([]);
   const retryAttemptsRef = useRef(0);
   const abortControllerRef = useRef(null);
   const [retryCountdown, setRetryCountdown] = useState(0);
-  const [filesScanned, setFilesScanned] = useState(0);
-  const [issuesFound, setIssuesFound] = useState(0);
   const [elapsedMs, setElapsedMs] = useState(0);
   const elapsedRef = useRef(null);
   const startTimeRef = useRef(null);
 
-  const pushLog = (entry) => {
-    setScanLogs(prev => [...prev, { ...entry, id: Date.now() + Math.random() }]);
-    setTimeout(() => logEndRef.current?.scrollIntoView({ behavior: "smooth" }), 40);
-  };
-
   const startProgress = () => {
-    setProgress(0); setStepIndex(0); setScanLogs([]); setFilesScanned(0); setIssuesFound(0); setElapsedMs(0);
+    setScanLogs([]); setElapsedMs(0);
     startTimeRef.current = Date.now();
-    let p = 0;
     elapsedRef.current = setInterval(() => setElapsedMs(Date.now() - startTimeRef.current), 100);
-    intervalRef.current = setInterval(() => {
-      p += Math.random() * 8 + 2; if (p > 92) p = 92;
-      setProgress(Math.round(p));
-      setStepIndex(Math.min(SCAN_STEPS.length - 1, Math.floor(p / (100 / SCAN_STEPS.length))));
-    }, 400);
-    let delay = 0;
-    SCAN_LOG_PHASES.forEach(phase => {
-      phase.logs.forEach(log => {
-        delay += 200 + Math.random() * 300;
-        const t = setTimeout(() => {
-          pushLog(log);
-          if (log.type === "info" && log.text.includes("Scanning")) setFilesScanned(prev => prev + Math.floor(Math.random() * 6 + 1));
-          if (log.type === "critical" || (log.type === "warn" && log.text.includes("detected"))) setIssuesFound(prev => prev + 1);
-        }, delay);
-        logTimers.current.push(t);
-      });
-      delay += 400;
-    });
   };
 
   const stopProgress = () => {
-    clearInterval(intervalRef.current); clearInterval(elapsedRef.current);
-    logTimers.current.forEach(clearTimeout); logTimers.current = [];
-    setProgress(100); setStepIndex(SCAN_STEPS.length - 1);
+    clearInterval(elapsedRef.current);
   };
 
   const handleDemo = () => {
@@ -878,7 +783,7 @@ function ScannerPage({ user, onUpgrade = () => {}, runDemo = false }) {
     setTimeout(() => resultsRef.current?.scrollIntoView({ behavior:"smooth", block:"start" }), 80);
   };
 
-  useEffect(() => { if (runDemo) handleDemo(); }, [runDemo]); // eslint-disable-line
+  useEffect(() => { if (runDemo) handleDemo(); else setResult(r => (r === DEMO_RESULT ? null : r)); }, [runDemo]); // eslint-disable-line
 
   const handleScan = async () => {
     if (user) {
@@ -1402,47 +1307,20 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
               <div style={{ display:"flex", alignItems:"center", gap:10 }}>
                 <div style={{ width:8, height:8, borderRadius:"50%", background:C.green, animation:"pulse-ring 1.2s ease-in-out infinite" }} />
                 <span style={{ fontSize:12, color:C.green, fontWeight:700 }}>SCANNING</span>
-                <span style={{ fontSize:12, color:C.muted, fontWeight:500 }}>{SCAN_STEPS[stepIndex]}</span>
+                <span style={{ fontSize:12, color:C.muted, fontWeight:500 }}>{input||file?.name||"your code"}</span>
               </div>
               <div style={{ display:"flex", gap:16, alignItems:"center" }}>
                 {retryCountdown > 0 && (
                   <span style={{ fontSize:11, color:C.amber, fontFamily:"monospace", fontWeight:700 }}>⏳ Retrying in {retryCountdown}s...</span>
                 )}
                 <span style={{ fontSize:11, color:C.muted, fontFamily:"monospace" }}>⏱ {(elapsedMs/1000).toFixed(1)}s</span>
-                <span style={{ fontSize:11, color:C.amber, fontFamily:"monospace" }}>⚠ {issuesFound} issues</span>
-                <span style={{ fontSize:11, color:C.textMid, fontFamily:"monospace" }}>📁 {filesScanned} files</span>
-                <span style={{ fontSize:12, fontWeight:800, color:C.green, fontFamily:"monospace" }}>{progress}%</span>
                 <button onClick={() => abortControllerRef.current?.abort()} style={{ padding:"3px 12px", borderRadius:6, background:"rgba(239,68,68,0.12)", border:"1px solid rgba(239,68,68,0.35)", color:C.red, cursor:"pointer", fontSize:11, fontWeight:700, fontFamily:"inherit" }}>✕ Cancel</button>
               </div>
             </div>
-            <div style={{ background:"rgba(255,255,255,0.04)", height:4, overflow:"hidden", border:"1px solid rgba(34,197,94,0.2)", borderTop:"none", borderBottom:"none" }}>
-              <div style={{ background:"linear-gradient(90deg,#22c55e,#4ade80,#22c55e)", backgroundSize:"200% 100%", height:4, width:`${progress}%`, transition:"width 0.4s ease", boxShadow:"0 0 12px rgba(34,197,94,0.7)" }} />
+            <div role="status" style={{ background:"rgba(34,197,94,0.04)", border:"1px solid rgba(34,197,94,0.2)", borderTop:"none", borderRadius:"0 0 10px 10px", padding:"12px 16px", fontSize:12, color:C.textMid, lineHeight:1.7 }}>
+              <div>The files are being read on our server. The findings appear here when the scan is finished.</div>
+              {scanLogs.map(log => <div key={log.id} style={{ color:log.type==="warn"?C.amber:C.textMid }}>{log.text}</div>)}
             </div>
-            <div style={{ background:"rgba(34,197,94,0.04)", border:"1px solid rgba(34,197,94,0.2)", borderTop:"none", borderBottom:"none", padding:"8px 16px", display:"flex", gap:6, flexWrap:"wrap" }}>
-              {SCAN_STEPS.map((s,i)=>(
-                <div key={i} style={{ fontSize:10, fontWeight:i<stepIndex?600:i===stepIndex?700:500, padding:"3px 10px", borderRadius:100, background:i<stepIndex?"rgba(34,197,94,0.18)":i===stepIndex?C.green:"rgba(255,255,255,0.04)", color:i<stepIndex?C.green:i===stepIndex?"#fff":C.muted, border:i===stepIndex?"none":`1px solid ${i<stepIndex?"rgba(34,197,94,0.3)":"rgba(255,255,255,0.06)"}`, transition:"all 0.3s", display:"flex", alignItems:"center", gap:4 }}>
-                  {i<stepIndex?"✓ ":i===stepIndex?"▶ ":""}{s.replace("...","")}</div>
-              ))}
-            </div>
-            <div style={{ background:"#0a0e1a", border:"1px solid rgba(34,197,94,0.25)", borderTop:"none", borderRadius:"0 0 10px 10px", height:240, overflowY:"auto", padding:"12px 14px", fontFamily:"'DM Mono','Fira Mono','Consolas',monospace", fontSize:11, lineHeight:1.7 }}>
-              <div style={{ color:"#4b5563", marginBottom:8, paddingBottom:8, borderBottom:"1px solid rgba(255,255,255,0.05)" }}>
-                <span style={{ color:C.green }}>quantumguard</span><span style={{ color:"#4b5563" }}>@scanner</span><span style={{ color:"#334155" }}> — scanning: </span><span style={{ color:"#60a5fa" }}>{input||file?.name||"target"}</span>
-              </div>
-              {scanLogs.map(log=>{
-                const cfg={info:{icon:"›",color:C.textMid,prefix:"[INFO]   "},success:{icon:"✓",color:C.green,prefix:"[OK]     "},warn:{icon:"⚠",color:C.amber,prefix:"[WARN]   "},critical:{icon:"✕",color:C.critical,prefix:"[VULN]   "}}[log.type]||{icon:"›",color:C.muted,prefix:"[LOG]    "};
-                return (<div key={log.id} style={{ display:"flex", gap:8, marginBottom:2 }}>
-                  <span style={{ color:"#334155", flexShrink:0, userSelect:"none" }}>{new Date().toLocaleTimeString("en-US",{hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit"})}</span>
-                  <span style={{ color:cfg.color, flexShrink:0, fontWeight:700 }}>{cfg.prefix}</span>
-                  <span style={{ color:cfg.color }}>{log.text}</span>
-                </div>);
-              })}
-              <div style={{ display:"flex", alignItems:"center", gap:6, marginTop:4 }}>
-                <span style={{ color:"#334155" }}>{new Date().toLocaleTimeString("en-US",{hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit"})}</span>
-                <span style={{ color:C.green, animation:"cursor-blink 1s step-end infinite" }}>█</span>
-              </div>
-              <div ref={logEndRef} />
-            </div>
-            <style>{`@keyframes cursor-blink{0%,100%{opacity:1}50%{opacity:0}}`}</style>
           </div>
         )}
         {error && (() => {
@@ -1713,7 +1591,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:10px;background:#091428;pa
                         const impactDesc = f.business_impact === "HIGH"
                           ? "Data encrypted with this algorithm is at risk of decryption by a cryptographically relevant quantum computer (CRQC). Adversaries may already be capturing encrypted traffic for future decryption (Harvest Now, Decrypt Later)."
                           : f.business_impact === "MEDIUM"
-                          ? "Algorithm has known weaknesses or insufficient security margin for post-2030 requirements. Migration should be planned before the NIST Y2Q deadline."
+                          ? "Algorithm has known weaknesses or insufficient security margin for post-2030 requirements. Migration should be planned before the dates in NIST draft IR 8547."
                           : f.business_impact === "LOW"
                           ? "Limited direct exposure. Flagged for cryptographic inventory and proactive future-proofing."
                           : null;
@@ -2557,15 +2435,6 @@ function MigrationPage({ user }) {
 // ANALYTICS, DOCS, UNIFIED RISK — unchanged (copy verbatim)
 // ══════════════════════════════════════════════════════════════
 function AnalyticsPage() {
-  const VULN_DIST = [
-    { name:"RSA / Asymmetric",   count:38, color:C.red    },
-    { name:"ECC / ECDH / ECDSA", count:27, color:"#f97316"},
-    { name:"DH / DHE",           count:18, color:C.amber  },
-    { name:"MD5 / SHA-1",        count:22, color:"#eab308"},
-    { name:"DSA",                count:9,  color:C.textMid},
-    { name:"ECB Mode / Weak Enc",count:14, color:"#a78bfa"},
-  ];
-  const maxCount = Math.max(...VULN_DIST.map(v => v.count));
 
   return (
     <div style={{ padding:"24px 20px", maxWidth:900, margin:"0 auto" }}>
@@ -2575,7 +2444,7 @@ function AnalyticsPage() {
           { label:"Languages", value:"8", icon:"💻", color:C.green, desc:"Python, JS, Java, TS, Go, Rust, C, C++" },
           { label:"Vuln Patterns", value:"50+", icon:"🔍", color:C.red,  desc:"RSA, ECC, DH, DSA, MD5 & more" },
           { label:"NIST Aligned", value:"2024", icon:"📋", color:C.blue, desc:"FIPS 203, 204, 205" },
-          { label:"Y2Q Deadline", value:"2030", icon:"⏰", color:C.amber,desc:"CRQC expected to arrive" },
+          { label:"RSA and ECC", value:"2030", icon:"⏰", color:C.amber,desc:"NIST draft: deprecated after 2030, disallowed after 2035" },
         ].map(m => (
           <div key={m.label} style={{ background:C.panel, border:`1px solid ${C.panelBorder}`, borderRadius:12, padding:"16px 18px" }}>
             <div style={{ fontSize:22, marginBottom:6 }}>{m.icon}</div>
@@ -2586,49 +2455,6 @@ function AnalyticsPage() {
         ))}
       </div>
 
-      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:16, marginBottom:16 }} className="analytics-grid">
-        {/* Vulnerability distribution chart */}
-        <Panel title="Vulnerability Type Distribution" accent>
-          <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
-            {VULN_DIST.map(v => (
-              <div key={v.name}>
-                <div style={{ display:"flex", justifyContent:"space-between", marginBottom:4 }}>
-                  <span style={{ fontSize:11, color:C.textMid, fontWeight:500 }}>{v.name}</span>
-                  <span style={{ fontSize:11, fontWeight:700, color:v.color }}>{v.count} findings</span>
-                </div>
-                <div style={{ height:7, borderRadius:4, background:"rgba(255,255,255,0.05)", overflow:"hidden" }}>
-                  <div style={{ height:"100%", width:`${(v.count/maxCount)*100}%`, background:v.color, borderRadius:4, transition:"width 0.6s ease" }} />
-                </div>
-              </div>
-            ))}
-          </div>
-          <div style={{ fontSize:10, color:C.muted, marginTop:12 }}>Based on aggregate scan data across all QuantumGuard users</div>
-        </Panel>
-
-        {/* Severity breakdown donut-style */}
-        <Panel title="Severity Breakdown" accent>
-          {[
-            { label:"Critical", pct:34, color:C.red,    desc:"RSA key generation, ECDH, RSA signing" },
-            { label:"High",     pct:29, color:C.amber,  desc:"MD5/SHA-1 hashing, weak key exchange" },
-            { label:"Medium",   pct:28, color:"#eab308", desc:"Config files, dependency manifests" },
-            { label:"Low",      pct:9,  color:C.green,  desc:"Informational / inventory items" },
-          ].map(s => (
-            <div key={s.label} style={{ marginBottom:12 }}>
-              <div style={{ display:"flex", justifyContent:"space-between", marginBottom:4 }}>
-                <div>
-                  <span style={{ fontSize:12, fontWeight:700, color:s.color }}>{s.label}</span>
-                  <span style={{ fontSize:10, color:C.muted, marginLeft:8 }}>{s.desc}</span>
-                </div>
-                <span style={{ fontSize:12, fontWeight:700, color:s.color }}>{s.pct}%</span>
-              </div>
-              <div style={{ height:6, borderRadius:3, background:"rgba(255,255,255,0.05)", overflow:"hidden" }}>
-                <div style={{ height:"100%", width:`${s.pct}%`, background:s.color, borderRadius:3 }} />
-              </div>
-            </div>
-          ))}
-        </Panel>
-      </div>
-
       {/* Timeline */}
       <Panel title="PQC Migration Timeline" accent>
         <div style={{ position:"relative", paddingLeft:28 }}>
@@ -2636,13 +2462,12 @@ function AnalyticsPage() {
           {[
             { year:"Aug 2024", event:"NIST finalizes PQC standards — FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA)", color:C.green },
             { year:"2026",     event:"QuantumGuard launches — automated PQC vulnerability detection for development teams", color:C.blue },
-            { year:"2027",     event:"Regulatory pressure intensifies — financial & government sectors must show PQC roadmaps", color:C.amber },
-            { year:"2028",     event:"NIST recommends deprecating RSA-2048 and P-256 for new systems", color:C.amber },
-            { year:"2030 ⚠",  event:"Y2Q deadline — cryptographically relevant quantum computers expected. All classical asymmetric crypto at risk.", color:C.red },
+            { year:"After 2030", event:"NIST draft IR 8547: RSA-2048 and P-256 deprecated", color:C.amber },
+            { year:"After 2035", event:"NIST draft IR 8547: RSA and elliptic curve cryptography disallowed", color:C.red },
           ].map((t, i) => (
-            <div key={i} style={{ display:"flex", gap:16, marginBottom: i < 4 ? 18 : 0, alignItems:"flex-start" }}>
+            <div key={i} style={{ display:"flex", gap:16, marginBottom: 18, alignItems:"flex-start" }}>
               <div style={{ width:8, height:8, borderRadius:"50%", background:t.color, flexShrink:0, marginTop:5, boxShadow:`0 0 6px ${t.color}` }} />
-              <div style={{ flex:1, paddingBottom: i < 4 ? 0 : 0 }}>
+              <div style={{ flex:1, paddingBottom: 0 }}>
                 <span style={{ fontSize:11, fontWeight:800, color:t.color, display:"block", marginBottom:2 }}>{t.year}</span>
                 <span style={{ fontSize:12, color:C.textMid, lineHeight:1.65 }}>{t.event}</span>
               </div>
@@ -2705,7 +2530,7 @@ function UnifiedRiskPage() {
   const intervalRef = useRef(null);
   const STEPS = ["Initializing scan engine...","Connecting to target...","Analyzing cryptography...","Checking TLS posture...","Calculating unified risk score...","Generating recommendations..."];
   const NIST_CTRLS = [{id:"SC-12",name:"Cryptographic Key Management",status:"FAIL"},{id:"SC-13",name:"Cryptographic Protection",status:"FAIL"},{id:"IA-7",name:"Crypto Module Authentication",status:"WARN"},{id:"SC-8",name:"Transmission Integrity",status:"WARN"},{id:"CM-7",name:"Least Functionality",status:"PASS"}];
-  const ROADMAP = [{year:"Now",text:"Inventory all cryptographic assets — RSA, ECC, DH usages found in codebase.",danger:false},{year:"Q3 2026",text:"Begin migration: replace RSA with CRYSTALS-Kyber (FIPS 203), ECC with CRYSTALS-Dilithium (FIPS 204).",danger:false},{year:"Q1 2027",text:"Enable TLS 1.3 with hybrid PQC cipher suites on all public endpoints.",danger:false},{year:"2030",text:"Y2Q deadline — cryptographically relevant quantum computers expected to arrive.",danger:true}];
+  const ROADMAP = [{year:"Now",text:"Inventory all cryptographic assets — RSA, ECC, DH usages found in codebase.",danger:false},{year:"Q3 2026",text:"Begin migration: replace RSA with CRYSTALS-Kyber (FIPS 203), ECC with CRYSTALS-Dilithium (FIPS 204).",danger:false},{year:"Q1 2027",text:"Enable TLS 1.3 with hybrid PQC cipher suites on all public endpoints.",danger:false},{year:"2030",text:"NIST draft IR 8547: RSA-2048 and P-256 deprecated after this year, disallowed after 2035.",danger:true}];
   const startProgress = () => { setProgress(0); setStepIndex(0); let p=0; intervalRef.current = setInterval(()=>{ p+=Math.random()*8+2; if(p>92)p=92; setProgress(Math.round(p)); setStepIndex(Math.min(STEPS.length-1,Math.floor(p/(100/STEPS.length)))); },380); };
   const stopProgress = () => { clearInterval(intervalRef.current); setProgress(100); setStepIndex(STEPS.length-1); setTimeout(()=>setProgress(0),900); };
   const scoreColor=(s)=>s>=70?C.green:s>=40?C.amber:C.red;
@@ -2895,10 +2720,10 @@ const NAV_GROUPS_HP = [
   { label:"Solutions", items:[{icon:"{}",title:"Developers",desc:"Shift-left crypto hygiene"},{icon:"⚿",title:"Security Teams",desc:"Enterprise vulnerability management"},{icon:"⚙",title:"DevOps",desc:"Pipeline-native enforcement"},{icon:"◈",title:"CISOs",desc:"Quantum risk posture dashboards"},{icon:"⬡",title:"Financial Services",desc:"FIPS & PQC compliance"},{icon:"✚",title:"Healthcare",desc:"HIPAA + quantum-safe data"},{icon:"⛨",title:"Government",desc:"NIST FIPS 203/204/205 readiness"}]},
   { label:"Platform", items:[{icon:"◉",title:"Overview",desc:"How QuantumGuard works"},{icon:"⌥",title:"API",desc:"REST & GraphQL endpoints"},{icon:"⧉",title:"GitHub Actions",desc:"One-line workflow integration"},{icon:"◈",title:"Developer Docs",desc:"Guides, references, SDKs"},{icon:"⬡",title:"Integrations",desc:"Jira, Slack, ServiceNow & more"}]},
   { label:"Pricing", items:!BILLING_ON ? [{icon:"○",title:"Free",desc:"All features free during beta"}] : [{icon:"○",title:"Free",desc:"Up to 3 scans/month"},{icon:"◈",title:"Pro",desc:"$49/mo — unlimited scans"},{icon:"⬡",title:"Team",desc:"$199/mo — org-wide coverage"},{icon:"⛨",title:"Enterprise",desc:"Custom SLAs & on-prem"}]},
-  { label:"Resources", items:[{icon:"✍",title:"Blog",desc:"PQC research & news"},{icon:"◈",title:"Documentation",desc:"Full product reference"},{icon:"⬡",title:"PQC Guide",desc:"Post-quantum explained simply"},{icon:"⛨",title:"NIST Standards",desc:"FIPS 203, 204, 205 breakdown"},{icon:"◉",title:"Customer Stories",desc:"Real migration case studies"}]},
+  { label:"Resources", items:[{icon:"◈",title:"Documentation",desc:"Full product reference"},{icon:"⬡",title:"PQC Guide",desc:"Post-quantum explained simply"},{icon:"⛨",title:"NIST Standards",desc:"FIPS 203, 204, 205 breakdown"}]},
 ];
-const NAV_MAP = {"Quantum Scanner":"scan","CI/CD Security Gate":"scan","TLS Analyzer":"tls","Crypto Agility Checker":"agility","Executive Reports":"nist","Developers":"scan","Security Teams":"scan","DevOps":"scan","CISOs":"unified","Financial Services":"scan","Healthcare":"scan","Government":"nist","Overview":"scan","API":"docs","GitHub Actions":"docs","Developer Docs":"docs","Integrations":"docs","Free":"scan","Pro":"scan","Team":"scan","Enterprise":"scan","Blog":"team","Documentation":"docs","PQC Guide":"docs","NIST Standards":"nist","Customer Stories":"team"};
-const FOOTER_MAP = {"Quantum Scanner":"scan","CI/CD Gate":"scan","TLS Analyzer":"tls","Executive Reports":"nist","About":"team","Our Team":"team","Blog":"team","Careers":"team","Security":"docs"};
+const NAV_MAP = {"Quantum Scanner":"scan","CI/CD Security Gate":"scan","TLS Analyzer":"tls","Crypto Agility Checker":"agility","Executive Reports":"nist","Developers":"scan","Security Teams":"scan","DevOps":"scan","CISOs":"unified","Financial Services":"scan","Healthcare":"scan","Government":"nist","Overview":"scan","API":"docs","GitHub Actions":"docs","Developer Docs":"docs","Integrations":"docs","Free":"scan","Pro":"scan","Team":"scan","Enterprise":"scan","Documentation":"docs","PQC Guide":"docs","NIST Standards":"nist"};
+const FOOTER_MAP = {"Quantum Scanner":"scan","CI/CD Gate":"scan","TLS Analyzer":"tls","Executive Reports":"nist","About":"team","Our Team":"team","Security":"docs"};
 
 function HpNavDropdown({ item, isOpen, onToggle, onItemClick }) {
   const ref = useRef(null);
@@ -3801,7 +3626,7 @@ function AnimatedDemoCard() {
         <div style={{ display:"flex",alignItems:"center",gap:8 }}>
           <div style={{ width:28,height:28,background:"linear-gradient(135deg,#22c55e,#15803d)",borderRadius:7,display:"flex",alignItems:"center",justifyContent:"center",fontSize:13 }}>⚛</div>
           <div>
-            <div style={{ fontSize:12,fontWeight:700,color:"#f1f5f9" }}>QuantumGuard Live Scan</div>
+            <div style={{ fontSize:12,fontWeight:700,color:"#f1f5f9" }}>Example scan</div>
             <div style={{ fontSize:9,color:"#4b5563",fontFamily:"'DM Mono',monospace" }}>quantumguard.site</div>
           </div>
         </div>
@@ -3899,7 +3724,7 @@ function AnimatedDemoCard() {
       {/* Footer */}
       <div style={{ marginTop:14,paddingTop:12,borderTop:"1px solid rgba(255,255,255,.05)",display:"flex",alignItems:"center",gap:6 }}>
         <span style={{ width:5,height:5,borderRadius:"50%",background:"#22c55e",display:"inline-block",animation:"qg-demo-pulse 2s ease-in-out infinite" }} />
-        <span style={{ fontSize:9,color:"#4b5563",fontFamily:"'DM Mono',monospace" }}>Live scan preview • instant results • quantumguard.site</span>
+        <span style={{ fontSize:9,color:"#4b5563",fontFamily:"'DM Mono',monospace" }}>Example with sample findings</span>
       </div>
 
       <style>{`
@@ -4891,16 +4716,54 @@ function BillingPage({ user, plan, onUpgrade, onManageBilling }) {
 // ══════════════════════════════════════════════════════════════
 // APP ROOT — unchanged
 // ══════════════════════════════════════════════════════════════
+const PAGES = { home:"QuantumGuard", scan:"Threat Scanner", agility:"Agility Checker", tls:"TLS Analyzer", history:"Scan History", org:"Organization", migration:"Migration Tracker", dashboard:"Analytics", nist:"NIST Report", docs:"Documentation", team:"Our Team", unified:"Unified Risk", billing:"Billing & Plan", privacy:"Privacy Policy", terms:"Terms of Service", security:"Security", disclaimer:"Disclaimer" };
+
+function readAddress() {
+  const name = window.location.pathname.replace(/^\/+|\/+$/g, "");
+  const known = Object.prototype.hasOwnProperty.call(PAGES, name);
+  return { active: name === "" ? "home" : known ? name : "missing", demo: new URLSearchParams(window.location.search).has("demo") };
+}
+
+// The page lives in the address, so Back, Forward, Refresh and shared links work.
+function useAddress() {
+  const [place, setPlace] = useState(readAddress);
+  useEffect(() => {
+    const read = () => setPlace(readAddress());
+    window.addEventListener("popstate", read);
+    return () => window.removeEventListener("popstate", read);
+  }, []);
+  useEffect(() => {
+    document.title = place.active === "home" ? HOME_TITLE : `${PAGES[place.active] || "Page not found"} | QuantumGuard`;
+  }, [place.active]);
+  const go = (page, demo) => {
+    const next = (page === "home" ? "/" : `/${page}`) + (demo === true ? "?demo" : "");
+    if (next !== window.location.pathname + window.location.search) window.history.pushState({}, "", next);
+    setPlace(readAddress());
+    window.scrollTo(0, 0);
+  };
+  return { ...place, go };
+}
+const HOME_TITLE = document.title;
+
+function MissingPage({ onHome }) {
+  return (
+    <div style={{ padding:"80px 20px", textAlign:"center" }}>
+      <h1 style={{ fontSize:24, color:C.text, marginBottom:8 }}>There is no page here</h1>
+      <p style={{ fontSize:14, color:C.textMid, marginBottom:20 }}>The address may be wrong, or the page may have moved.</p>
+      <button onClick={onHome} style={{ padding:"10px 22px", borderRadius:8, background:C.green, border:"none", color:C.white, cursor:"pointer", fontSize:13, fontWeight:700 }}>Go to the home page</button>
+    </div>
+  );
+}
+
 function AppInner() {
   const { jwtUser, jwtToken, jwtLoading, jwtLogout } = useAuth();
   const [googleUser, setGoogleUser] = useState(null);
   useEffect(() => { onAuthStateChanged(auth, u => setGoogleUser(u)); }, []);
   const user = jwtUser || googleUser;
-  const [active, setActive] = useState("home");
+  const { active, demo, go: setActive } = useAddress();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [authModal, setAuthModal] = useState(null);
   const [plan, setPlan] = useState("free");
-  const [runDemo, setRunDemo] = useState(false);
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const [upgradeLoading, setUpgradeLoading] = useState(false);
   const [checkoutBanner, setCheckoutBanner] = useState(null);
@@ -4971,18 +4834,17 @@ function AppInner() {
   const handleLogout = async () => { jwtLogout(); try { await signOut(auth); setGoogleUser(null); setPlan("free"); } catch(e) {} };
   const handleLogin = () => setAuthModal("login");
   if (jwtLoading) return (<div style={{ display:"flex",alignItems:"center",justifyContent:"center",height:"100vh",background:C.bg }}><div style={{ textAlign:"center" }}><div style={{ width:40,height:40,borderRadius:10,background:"linear-gradient(135deg,#22c55e,#15803d)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,margin:"0 auto 12px" }}>⚛</div><div style={{ color:C.green,fontSize:13,fontWeight:600 }}>Loading QuantumGuard...</div></div></div>);
-  if (active === "home") return (<><Homepage onGetStarted={(tab) => setActive(tab || "scan")} onOpenAuth={setAuthModal} onTryDemo={() => { setRunDemo(r => !r); setActive("scan"); }} />{authModal && <AuthModal mode={authModal} onClose={()=>setAuthModal(null)} onSuccess={()=>setActive("scan")} />}</>);
-  const pageTitle = { scan:"Threat Scanner", agility:"Agility Checker", tls:"TLS Analyzer", history:"Scan History", org:"Organization", migration:"Migration Tracker", dashboard:"Analytics", nist:"NIST Report", docs:"Documentation", team:"Our Team", unified:"Unified Risk", billing:"Billing & Plan" };
+  if (active === "home") return (<><Homepage onGetStarted={(tab) => setActive(tab || "scan")} onOpenAuth={setAuthModal} onTryDemo={() => setActive("scan", true)} />{authModal && <AuthModal mode={authModal} onClose={()=>setAuthModal(null)} onSuccess={()=>setActive("scan")} />}</>);
   return (
     <>
       <style>{`@keyframes pulse-ring{0%{box-shadow:0 0 0 0 rgba(34,197,94,0.5);}70%{box-shadow:0 0 0 8px rgba(34,197,94,0);}100%{box-shadow:0 0 0 0 rgba(34,197,94,0);}}`}</style>
       {showUpgradeModal && <UpgradeModal onClose={()=>setShowUpgradeModal(false)} onUpgrade={handleUpgradeCheckout} loading={upgradeLoading} />}
       <div style={{ display:"flex", minHeight:"100vh", background:C.bg }}>
-        <button className="hamburger" onClick={()=>setSidebarOpen(!sidebarOpen)}>☰</button>
+        <button className="hamburger" aria-label="Menu" onClick={()=>setSidebarOpen(!sidebarOpen)}>☰</button>
         {sidebarOpen&&<div className="sidebar-overlay open" onClick={()=>setSidebarOpen(false)} />}
         <Sidebar active={active} setActive={setActive} user={user} plan={plan} onLogin={handleLogin} onLogout={handleLogout} onUpgrade={handleUpgrade} onManageBilling={handleManageBilling} open={sidebarOpen} onClose={()=>setSidebarOpen(false)} />
         <div className="main-content" style={{ flex:1, minHeight:"100vh", display:"flex", flexDirection:"column" }}>
-          <TopBar title={pageTitle[active]||active} user={user} onLogin={handleLogin} onLogout={handleLogout} onHamburger={()=>setSidebarOpen(!sidebarOpen)} />
+          <TopBar title={PAGES[active]||"Page not found"} user={user} onLogin={handleLogin} onLogout={handleLogout} onHome={()=>setActive("home")} />
           {checkoutBanner==="success" && (
             <div style={{ background:"rgba(34,197,94,0.1)", border:"1px solid rgba(34,197,94,0.3)", padding:"10px 20px", display:"flex", justifyContent:"space-between", alignItems:"center" }}>
               <span style={{ color:C.green, fontWeight:600, fontSize:13 }}>⚡ Welcome to Pro! Your plan is now active. Enjoy unlimited scans and AI fixes.</span>
@@ -5002,7 +4864,8 @@ function AppInner() {
             </div>
           )}
           <div style={{ flex:1, overflowY:"auto" }}>
-            {active==="scan"      && <ScannerPage user={user} onUpgrade={handleUpgrade} runDemo={runDemo} />}
+            {active==="missing"   && <MissingPage onHome={() => setActive("home")} />}
+            {active==="scan"      && <ScannerPage user={user} onUpgrade={handleUpgrade} runDemo={demo} />}
             {active==="agility"   && <AgilityPage />}
             {active==="tls"       && <TLSPage />}
             {active==="unified"   && <UnifiedRiskPage />}
