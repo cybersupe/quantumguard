@@ -32,6 +32,10 @@
 - A confirmation link works only for the person signed in to that account.
 
 ### Fixed
+- Back, Forward and Refresh return to the same place: page position, search, filters, tabs, list page and a visitor's last result.
+- Going back during a scan stops it. Each tool keeps its own input.
+- Unknown addresses under /app show "There is no page here". A page that cannot load says so, instead of staying blank.
+- The contact form no longer thanks people when nobody is set up to read the message.
 - Algorithms named through constants, aliases or wrapper functions are found in Java, Python, JavaScript and TypeScript. Calls we cannot follow are listed.
 - Post-quantum TLS counts as verified only after a completed, authenticated connection that used it.
 - Pages no longer fail when many people read at once. Scans are about twice as fast.

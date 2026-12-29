@@ -4,16 +4,13 @@ import { Logo, useMe } from "../ui.jsx";
 import { metaFor } from "./meta.js";
 
 export function useTitle() {
-  const { pathname, hash } = useLocation();
-  useEffect(() => {
-    document.title = metaFor(pathname).title;
-    if (!hash) window.scrollTo(0, 0); else document.getElementById(hash.slice(1))?.scrollIntoView();
-  }, [pathname, hash]);
+  const { pathname } = useLocation();
+  useEffect(() => { document.title = metaFor(pathname).title; }, [pathname]);
 }
 
 export default function Layout() {
   const [open, setOpen] = useState(false);
-  const { me } = useMe();
+  const { me, maybe } = useMe();
   const { pathname } = useLocation();
   useTitle();
   useEffect(() => setOpen(false), [pathname]);
@@ -23,7 +20,7 @@ export default function Layout() {
       <Link to="/" className="logo" aria-label="QuantumGuard home"><Logo /></Link>
       <button className="btn plain slim menu-btn" aria-expanded={open} onClick={() => setOpen(!open)}>Menu</button>
       <nav aria-label="Main"><NavLink to="/platform">Platform</NavLink><NavLink to="/solutions">Solutions</NavLink><NavLink to="/resources">Resources</NavLink><NavLink to="/docs">Documentation</NavLink><NavLink to="/academy">Academy</NavLink><NavLink to="/about">About</NavLink></nav>
-      {me ? <Link className="btn slim cta" to="/app">Open dashboard</Link>
+      {me || maybe ? <Link className="btn slim cta" to="/app">Open dashboard</Link>
         : <><Link className="signin" to="/sign-in">Sign in</Link><Link className="btn slim cta" to="/contact">Request a demo</Link></>}
     </div></header>
     <main id="content"><Outlet /></main>

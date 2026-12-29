@@ -409,7 +409,18 @@ def test_administration_needs_name_address_and_two_step(client, two_step, person
     assert two_step.call("GET", "/admin/summary").status_code == 200
 
 
-def test_contact_saves_and_ignores_bots(client):
+def test_contact_does_not_promise_an_answer_nobody_can_give(client, monkeypatch):
+    body = {"topic": "demo", "name": "Ann", "email": f"{uuid.uuid4().hex}@example.com", "message": "Hello"}
+    monkeypatch.delenv("PLATFORM_ADMIN_EMAILS", raising=False), monkeypatch.delenv("SALES_EMAIL", raising=False)
+    lost = client.post("/contact", json=body)
+    assert lost.status_code == 503 and "support@quantumguard.site" in lost.json()["detail"]
+    monkeypatch.setenv("SALES_EMAIL", "sales@example.com")           # of no use while the server cannot send e-mail
+    monkeypatch.setattr("core.mailer.configured", lambda: False)
+    assert client.post("/contact", json=body).status_code == 503
+
+
+def test_contact_saves_and_ignores_bots(client, monkeypatch):
+    monkeypatch.setenv("PLATFORM_ADMIN_EMAILS", "admin@example.com")
     body = {"topic": "demo", "name": "Ann", "email": f"{uuid.uuid4().hex}@example.com", "company": "Acme", "message": "Hello"}
     client.post("/contact", json=body), client.post("/contact", json={**body, "email": "bot@example.com", "website": "http://spam"})
     with api.db_cursor() as cur:

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { useQuery } from "../moves.jsx";
 import { PQC, call, day, download, isQuantum, nameOf, plural, scoreText, setSignedIn, when } from "../lib.js";
 import { Confirm, CopyText, Field, Load, Outcome, Severity, useAction, useApi, useMe } from "../ui.jsx";
 import { FixPanel, Pick } from "../Fix.jsx";
@@ -55,15 +56,17 @@ export function Overview() {
 }
 
 export function Scans() {
-  const [query] = useSearchParams(), asked = query.get("search") || "", [text, setText] = useState(asked), [search, setSearch] = useState(asked), [kind, setKind] = useState(""), [page, setPage] = useState(0);
-  useEffect(() => { const t = setTimeout(() => { setSearch(text); setPage(0); }, 300); return () => clearTimeout(t); }, [text]);
-  useEffect(() => { setText(asked); setSearch(asked); setPage(0); }, [query]); // eslint-disable-line
+  const [ask, change] = useQuery(), search = ask("search"), kind = KIND[ask("type")] ? ask("type") : "", page = Math.max(0, (parseInt(ask("page"), 10) || 1) - 1);
+  const [text, setText] = useState(search), sent = useRef(search);
+  useEffect(() => { if (text === sent.current) return undefined; const t = setTimeout(() => { sent.current = text; change({ search: text, page: "" }); }, 300); return () => clearTimeout(t); }, [text, change]);
+  useEffect(() => { if (search !== sent.current) { sent.current = search; setText(search); } }, [search]);      // Back, Forward, or the search in the top bar
+  const turn = (to) => { change({ page: to ? String(to + 1) : "" }, true); window.scrollTo(0, 0); };
   const from = useApi(`/scans?limit=25&offset=${page * 25}&search=${encodeURIComponent(search)}&kind=${kind}`);
   return (<><Head title="Scans">Kept for one year. Open one to see the report or compare it with an earlier scan.</Head>
-    <div className="row" style={{ marginBottom: "1rem" }}><input aria-label="Search targets" placeholder="Search targets" style={{ width: 260 }} value={text} onChange={(e) => setText(e.target.value)} /><select aria-label="Type" value={kind} onChange={(e) => { setKind(e.target.value); setPage(0); }}><option value="">All types</option>{Object.entries(KIND).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+    <div className="row" style={{ marginBottom: "1rem" }}><input aria-label="Search targets" placeholder="Search targets" style={{ width: 260 }} value={text} onChange={(e) => setText(e.target.value)} /><select aria-label="Type" value={kind} onChange={(e) => change({ type: e.target.value, page: "" })}><option value="">All types</option>{Object.entries(KIND).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
     <Load from={from}>{(d) => d.scans.length ? <><table className="table stackable"><thead><tr><th>Target</th><th>Type</th><th className="num">Score</th><th className="num">Findings</th><th>By</th><th>When</th></tr></thead><tbody>{d.scans.map((s) => <tr key={s.id}><td data-label="Target">{s.has_report ? <Link to={`/app/scans/${s.id}`}>{s.target}</Link> : <span title="Made before full reports were saved">{s.target}</span>}</td><td data-label="Type">{KIND[s.scan_type] || s.scan_type}</td><td data-label="Score" className="num">{s.has_report ? scoreText(s.score, s.complete) : s.score}{s.grade && ` (${s.grade})`}</td><td data-label="Findings" className="num">{s.findings}</td><td data-label="By">{s.user_name || "Scheduled check or API"}</td><td data-label="When">{when(s.created_at)}</td></tr>)}</tbody></table>
-      <div className="row between" style={{ marginTop: "1rem" }}><span className="quiet">{page * 25 + 1} to {page * 25 + d.scans.length} of {d.total}</span><span className="row"><button className="btn plain slim" disabled={!page} onClick={() => setPage(page - 1)}>Newer</button><button className="btn plain slim" disabled={(page + 1) * 25 >= d.total} onClick={() => setPage(page + 1)}>Older</button></span></div></>
-      : <Empty to="/app/scan" label="New scan">{search || kind ? "No scan matches." : "No scans yet."}</Empty>}</Load></>);
+      <div className="row between" style={{ marginTop: "1rem" }}><span className="quiet">{page * 25 + 1} to {page * 25 + d.scans.length} of {d.total}</span><span className="row"><button className="btn plain slim" disabled={!page} onClick={() => turn(page - 1)}>Newer</button><button className="btn plain slim" disabled={(page + 1) * 25 >= d.total} onClick={() => turn(page + 1)}>Older</button></span></div></>
+      : <Empty to="/app/scan" label="New scan">{search || kind || page ? "No scan matches." : "No scans yet."}</Empty>}</Load></>);
 }
 
 const FindingRows = ({ rows }) => rows.length ? <table className="table stackable"><thead><tr><th>Severity</th><th>Finding</th><th>Where</th></tr></thead><tbody>{rows.slice(0, 200).map((f) => <tr key={f.id}><td data-label="Severity"><Severity value={f.severity} /></td><td data-label="Finding">{nameOf(f.vulnerability)}</td><td data-label="Where" className="file">{f.file}:{f.line}</td></tr>)}</tbody></table> : <p className="quiet">None.</p>;
@@ -74,13 +77,16 @@ function Compare({ id, older }) {
       : <><Figures items={[["Fixed", d.fixed.length], ["New", d.added.length], ["Unchanged", d.unchanged], d.not_compared.length > 0 && ["Not compared", d.not_compared.length]]} /><section><h2>New since then</h2><FindingRows rows={d.added} /></section><section><h2>Fixed since then</h2><FindingRows rows={d.fixed} /></section>{d.not_compared.length > 0 && <section><h2>Not compared</h2><p>One of the two scans did not read these files or did not keep these findings.</p><FindingRows rows={d.not_compared} /></section>}</>}</>)}</Load>);
 }
 
+const Crumb = () => <p className="crumb noprint"><Link to="/app/scans">All scans</Link></p>;
 export function ScanDetail() {
   const { id } = useParams(), from = useApi(`/scans/${id}`), act = useAction(), go = useNavigate(), { me } = useMe();
   const [query, setQuery] = useSearchParams(), older = query.get("with"), [ask, setAsk] = useState(false);
+  useEffect(() => { if (from.data) document.title = `${from.data.target}, scan report | QuantumGuard`; }, [from.data]);
+  if (from.error?.status === 404) return <><Head title="Scan not found">It may have been deleted, or it belongs to another account.</Head><Link className="btn" to="/app/scans">All scans</Link></>;
   return (<Load from={from}>{(s) => {
-    if (!s.report) return <><Head title={s.target}>{when(s.created_at)}</Head><div className="note"><p>This scan was made before full reports were saved. Score: {s.score}. Findings: {s.findings}.</p></div></>;
+    if (!s.report) return <><Crumb /><Head title={s.target}>{when(s.created_at)}</Head><div className="note"><p>This scan was made before full reports were saved. Score: {s.score}. Findings: {s.findings}.</p></div></>;
     const code = s.report.type === "code", canPlan = code && me.org && s.org_id === me.org.id && ["owner", "admin", "member"].includes(me.org.role);
-    return (<><Head title={s.target}>{KIND[s.scan_type]} scanned {when(s.created_at)}{s.user_name && ` by ${s.user_name}`}</Head>
+    return (<><Crumb /><Head title={s.target}>{KIND[s.scan_type]} scanned {when(s.created_at)}{s.user_name && ` by ${s.user_name}`}</Head>
       <div className="row noprint" style={{ marginBottom: "1.5rem" }}>
         {canPlan && <button className="btn slim" disabled={act.busy} onClick={() => act.run(() => call(`/plan/from-scan/${id}`, { method: "POST" }))}>Add to migration plan</button>}
         <button className="btn plain slim" onClick={() => window.print()}>Print or save as PDF</button>
@@ -91,17 +97,17 @@ export function ScanDetail() {
       <Outcome of={act} />
       {older ? <><button className="linkish noprint" onClick={() => setQuery({})}>Back to the full report</button><section><Compare id={id} older={older} /></section></> : code ? <CodeReport score={s.score} report={s.report} /> : <TlsReport score={s.score} report={s.report} />}
       <p className="hint" style={{ marginTop: "2.5rem" }}>Pattern-based scan by QuantumGuard. It can miss problems and report some that are not real. It is not a security audit or a certification.</p>
-      {ask && <Confirm title="Delete this scan?" text="The report is removed for everyone who can see it. This cannot be undone." label="Delete scan" onClose={() => setAsk(false)} onYes={() => act.run(async () => { await call(`/scans/${id}`, { method: "DELETE" }); go("/app/scans"); return {}; })} />}</>); }}</Load>);
+      {ask && <Confirm title="Delete this scan?" text="The report is removed for everyone who can see it. This cannot be undone." label="Delete scan" onClose={() => setAsk(false)} onYes={() => act.run(async () => { await call(`/scans/${id}`, { method: "DELETE" }); go("/app/scans", { replace: true }); return {}; })} />}</>); }}</Load>);
 }
 
 const STATUS = { replace_now: ["Replace now", "red"], replace_2030: ["Replace by end of 2030", "blue"], unknown: ["Unknown", ""], acceptable: ["Fine to keep", "teal"], approved: ["Post-quantum", "teal"] };
 export function Inventory() {
-  const from = useApi("/inventory"), [open, setOpen] = useState(null), [status, setStatus] = useState("");
+  const from = useApi("/inventory"), [open, setOpen] = useState(null), [ask, change] = useQuery(), status = STATUS[ask("status")] ? ask("status") : "";
   return (<><Head title="Cryptographic inventory">Every algorithm in the newest scan of each target.</Head><Load from={from}>{(d) => {
     const partly = d.incomplete.length > 0 && <div className="note warn" style={{ margin: "1.25rem 0" }}><p>The newest scan did not cover everything in: {d.incomplete.join(", ")}.</p></div>;
     if (!d.algorithms.length) return <>{partly}<Empty to="/app/scan" label="New scan">{d.targets ? "The newest scans found no cryptography that we recognise." : "Your inventory fills up as you scan code and domains."}</Empty></>;
     const rows = d.algorithms.filter((a) => !status || a.status === status);
-    return (<><div className="row between" style={{ marginBottom: "1rem" }}><select aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">All statuses</option>{Object.entries(STATUS).map(([k, [v]]) => <option key={k} value={k}>{v}</option>)}</select><span className="quiet">{plural(d.algorithms.length, "algorithm")} in {plural(d.targets, "target")}</span></div>
+    return (<><div className="row between" style={{ marginBottom: "1rem" }}><select aria-label="Status" value={status} onChange={(e) => change({ status: e.target.value })}><option value="">All statuses</option>{Object.entries(STATUS).map(([k, [v]]) => <option key={k} value={k}>{v}</option>)}</select><span className="quiet">{plural(d.algorithms.length, "algorithm")} in {plural(d.targets, "target")}</span></div>
       <table className="table stackable"><thead><tr><th>Algorithm</th><th>Status</th><th className="num">Uses</th><th className="num">Targets</th><th>Replace with, or standard</th><th /></tr></thead><tbody>{rows.map((a) => [<tr key={a.name}><td data-label="Algorithm" className="strong">{a.name}</td><td data-label="Status"><span className={`tag ${STATUS[a.status][1]}`}>{STATUS[a.status][0]}</span></td><td data-label="Uses" className="num">{a.uses}</td><td data-label="Targets" className="num">{a.targets.length}</td><td data-label="Notes">{a.replacement || a.standard}</td><td><button className="linkish" aria-expanded={open === a.name} onClick={() => setOpen(open === a.name ? null : a.name)}>{open === a.name ? "Hide" : "Where"}</button></td></tr>,
         open === a.name && <tr key={`${a.name}-where`}><td colSpan={6} style={{ display: "table-cell", textAlign: "left" }}>{a.targets.map((t) => <div key={t.scan_id} style={{ marginBottom: ".6rem" }}><Link to={`/app/scans/${t.scan_id}`}>{t.target}</Link> <span className="quiet">({plural(t.uses, "use")})</span><div className="file">{t.places.map((p) => `${p.file}:${p.line}`).join(", ")}</div></div>)}</td></tr>])}</tbody></table>
       {partly}<p className="hint" style={{ marginTop: "1rem" }}>{d.note}</p></>); }}</Load></>);
@@ -109,14 +115,14 @@ export function Inventory() {
 
 const TASK = { open: "Not started", in_progress: "In progress", done: "Done", accepted: "Risk accepted" };
 export function Plan() {
-  const { me } = useMe(), from = useApi(me.org ? "/plan" : null), team = useApi(me.org ? "/org/me" : null), act = useAction(), [open, setOpen] = useState(null), [show, setShow] = useState("todo");
+  const { me } = useMe(), from = useApi(me.org ? "/plan" : null), team = useApi(me.org ? "/org/me" : null), act = useAction(), [open, setOpen] = useState(null), [ask, change] = useQuery(), show = ["done", "all"].includes(ask("show")) ? ask("show") : "todo";
   const edit = me.org && ["owner", "admin", "member"].includes(me.org.role) && !me.is_demo;
   const save = (t, body) => act.run(async () => { await call(`/plan/${t.id}`, { method: "PATCH", body }); from.reload(); return {}; });
   return (<><Head title="Migration plan">One task for each algorithm in each target. "Uses left" follows the newest scan.</Head>{!me.org ? <NeedOrg what="Plans" /> : <><Outcome of={act} /><Load from={from}>{({ tasks }) => {
     if (!tasks.length) return <Empty to="/app/scans" label="Choose a scan">Open a code scan and choose "Add to migration plan".</Empty>;
     const finished = (t) => t.status === "done" || t.status === "accepted", rows = tasks.filter((t) => show === "all" || (show === "done") === finished(t));
     return (<><Figures items={[["Not started", tasks.filter((t) => t.status === "open").length], ["In progress", tasks.filter((t) => t.status === "in_progress").length], ["Finished", tasks.filter(finished).length, `of ${tasks.length}`], ["Marked done, still found", tasks.filter((t) => t.status === "done" && t.uses_left).length, "check these"]]} />
-      <div className="tabs" role="tablist">{[["todo", "To do"], ["done", "Finished"], ["all", "All"]].map(([k, v]) => <button key={k} role="tab" aria-selected={show === k} onClick={() => setShow(k)}>{v}</button>)}</div>
+      <div className="tabs" role="tablist">{[["todo", "To do"], ["done", "Finished"], ["all", "All"]].map(([k, v]) => <button key={k} role="tab" aria-selected={show === k} onClick={() => change({ show: k === "todo" ? "" : k })}>{v}</button>)}</div>
       {rows.length ? <table className="table stackable"><thead><tr><th>Replace</th><th>In</th><th className="num">Uses left</th><th>Status</th><th>Owner</th><th>Due</th><th /></tr></thead><tbody>{rows.map((t) => [<tr key={t.id}><td data-label="Replace" className="strong">{nameOf(t.algorithm)}</td><td data-label="In">{t.scan_id ? <Link to={`/app/scans/${t.scan_id}`}>{t.target}</Link> : t.target}</td><td data-label="Uses left" className="num">{t.uses_left || (t.uses_complete ? <span className="tag teal">None</span> : <span className="tag amber">Partial scan</span>)}</td>
         <td data-label="Status">{edit ? <select aria-label={`Status of ${nameOf(t.algorithm)}`} value={t.status} onChange={(e) => save(t, { status: e.target.value })}>{Object.entries(TASK).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select> : TASK[t.status]}</td>
         <td data-label="Owner">{edit ? <select aria-label="Owner" value={t.owner_email || ""} onChange={(e) => save(t, { owner_email: e.target.value })}><option value="">Nobody</option>{(team.data?.members || []).map((m) => <option key={m.user_email} value={m.user_email}>{m.name || m.user_email}</option>)}</select> : t.owner_name || "Nobody"}</td>
@@ -152,10 +158,10 @@ export function Alerts() {
 
 const ROLES = [["admin", "Admin", "Everything except changing admins and ownership"], ["member", "Member", "Scan, plan and manage assets"], ["auditor", "Auditor", "Read everything, including the audit log"], ["viewer", "Viewer", "Read scans and plans"]];
 export function Team() {
-  const { me, reload } = useMe(), [tab, setTab] = useState("people");
+  const { me, reload } = useMe(), [ask, change] = useQuery();
   if (!me.org) return <NoOrg reload={reload} />;
-  const admin = ["owner", "admin"].includes(me.org.role), tabs = [["people", "People"], admin && ["keys", "API keys"], (admin || me.org.role === "auditor") && ["log", "Audit log"], me.org.role === "owner" && !me.is_demo && ["settings", "Organization"]].filter(Boolean);
-  return (<><Head title={me.org.name}>You are {me.org.role === "auditor" ? "an auditor" : me.org.role === "admin" ? "an admin" : me.org.role === "owner" ? "the owner" : `a ${me.org.role}`} here.</Head><div className="tabs" role="tablist">{tabs.map(([k, v]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{v}</button>)}</div>
+  const admin = ["owner", "admin"].includes(me.org.role), tabs = [["people", "People"], admin && ["keys", "API keys"], (admin || me.org.role === "auditor") && ["log", "Audit log"], me.org.role === "owner" && !me.is_demo && ["settings", "Organization"]].filter(Boolean), tab = tabs.some(([k]) => k === ask("tab")) ? ask("tab") : "people";
+  return (<><Head title={me.org.name}>You are {me.org.role === "auditor" ? "an auditor" : me.org.role === "admin" ? "an admin" : me.org.role === "owner" ? "the owner" : `a ${me.org.role}`} here.</Head><div className="tabs" role="tablist">{tabs.map(([k, v]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => change({ tab: k === "people" ? "" : k })}>{v}</button>)}</div>
     {tab === "people" && <People admin={admin} me={me} reload={reload} />}{tab === "keys" && <Keys />}{tab === "log" && <Log />}{tab === "settings" && <OrgSettings me={me} reload={reload} />}</>);
 }
 function NoOrg({ reload }) {

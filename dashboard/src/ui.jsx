@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import { useLocation } from "react-router";
 import { call, isSignedIn, onConfirmIdentity, onSignedIn, setSignedIn } from "./lib.js";
 
 export const Logo = () => (<>
@@ -14,7 +15,8 @@ export function MeProvider({ children }) {
     try { setState({ me: await call("/auth/me"), ready: true }); }
     catch (e) { setState((s) => ({ me: isSignedIn() ? s.me : null, ready: true, error: isSignedIn() ? e.message : null })); }
   }, []);
-  useEffect(() => { reload(); return onSignedIn((on) => { if (!on) setState({ me: null, ready: true }); }); }, [reload]);
+  // Someone who was signed in should not be offered "Sign in" while we check, which can take a minute
+  useEffect(() => { if (isSignedIn()) setState((s) => ({ ...s, maybe: true })); reload(); return onSignedIn((on) => { if (!on) setState({ me: null, ready: true }); }); }, [reload]);
   // The server ends the session. If it cannot be reached we say so, because the session would live on.
   const signOut = useCallback(async () => { await call("/auth/logout", { method: "POST" }).catch((e) => { if (e.status !== 401) throw e; }); setSignedIn(false); }, []);
   return <Me.Provider value={{ ...state, reload, signOut }}>{children}<ConfirmIdentity me={state.me} /></Me.Provider>;
@@ -22,7 +24,8 @@ export function MeProvider({ children }) {
 
 // ── "Is it you?" before sensitive steps ──────────────────────
 function ConfirmIdentity({ me }) {
-  const [answer, setAnswer] = useState(null), [form, setForm] = useState({ password: "", code: "" }), act = useAction(), box = useRef(null), ok = useRef(false);
+  const [answer, setAnswer] = useState(null), [form, setForm] = useState({ password: "", code: "" }), act = useAction(), box = useRef(null), ok = useRef(false), { pathname } = useLocation();
+  useEffect(() => { box.current?.close(); }, [pathname]);      // going Back must not leave the question on another page
   useEffect(() => onConfirmIdentity(() => new Promise((resolve) => { ok.current = false; setForm({ password: "", code: "" }); setAnswer(() => resolve); })), []);
   useEffect(() => { if (answer) { act.clear(); box.current.showModal(); } }, [answer]); // eslint-disable-line
   if (!answer || !me) return null;
@@ -40,11 +43,13 @@ function ConfirmIdentity({ me }) {
 // ── Loading data ─────────────────────────────────────────────
 export function useApi(path) {
   const [state, setState] = useState({ data: null, error: null, loading: true });
-  const [turn, setTurn] = useState(0);
+  const [turn, setTurn] = useState(0), shown = useRef(null);
   useEffect(() => {
     if (!path) return undefined;
     const stop = new AbortController();
-    setState((s) => ({ ...s, loading: true }));
+    // Another report must not show the last one while it loads. A filter on the same list may.
+    const what = path.split("?")[0], same = shown.current === what; shown.current = what;
+    setState((s) => ({ data: same ? s.data : null, error: same ? s.error : null, loading: true }));
     call(path, { signal: stop.signal }).then((data) => setState({ data, error: null, loading: false }))
       .catch((e) => { if (e.name !== "AbortError") setState({ data: null, error: e, loading: false }); });
     return () => stop.abort();
@@ -54,7 +59,7 @@ export function useApi(path) {
 
 export const Busy = ({ children = "Loading" }) => <div role="status"><div className="busy" /><p className="quiet">{children}</p></div>;
 export function Load({ from, children, busy }) {
-  if (from.error) return <div className="note bad" role="alert"><p>{from.error.message}</p><button className="btn plain slim" onClick={from.reload}>Try again</button></div>;
+  if (from.error) return <div className="note bad" role="alert"><p>{from.error.message}</p>{from.error.status !== 404 && from.error.status !== 403 && <button className="btn plain slim" onClick={from.reload}>Try again</button>}</div>;
   if (!from.data) return <Busy>{busy}</Busy>;
   return children(from.data);
 }

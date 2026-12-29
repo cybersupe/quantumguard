@@ -133,6 +133,7 @@ jobs:
           CORS_ORIGINS: http://127.0.0.1:3999
           VITE_API_URL: http://127.0.0.1:8099
           ENVIRONMENT: test
+          PLATFORM_ADMIN_EMAILS: admin@example.com
           AXE: /tmp/axe/node_modules/axe-core/axe.min.js
         run: |
           export JWT_SECRET_KEY="$(openssl rand -hex 32)"
@@ -141,6 +142,12 @@ jobs:
           sleep 8
           python tests/e2e/journey.py /tmp/shots
           python ops/check_deployment.py http://127.0.0.1:3999 http://127.0.0.1:8099 test
+          # Back, Forward, Refresh and every control. Hundreds of page views from one address, so without the limits.
+          sudo apt-get install -y poppler-utils >/dev/null
+          pkill -f "uvicorn api:app"; sleep 2
+          RATELIMIT_ENABLED=false python -m uvicorn api:app --port 8099 &
+          sleep 8
+          python tests/e2e/navigation.py /tmp/shots
       - name: Back up that database and prove the copy
         run: |
           pg() { docker run --rm --network host -v "$PWD:/w" -w /w "$@"; }

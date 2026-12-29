@@ -39,11 +39,14 @@ class NewOwner(BaseModel):
 @limiter.limit("5/hour")
 def contact(request: Request, body: ContactBody, tasks: BackgroundTasks):
     need_db()
+    inbox, admins = os.getenv("SALES_EMAIL", "").strip(), os.getenv("PLATFORM_ADMIN_EMAILS", "").strip()
+    if not admins and not (inbox and mailer.configured()):
+        # Nobody could ever read it, so do not say that we will reply
+        raise HTTPException(status_code=503, detail="We cannot take messages here yet. Write to support@quantumguard.site.")
     if not body.website:
         with system_cursor() as cur:
             cur.execute("INSERT INTO leads (id, topic, name, email, company, message) VALUES (%s, %s, %s, %s, %s, %s)",
                         (str(uuid.uuid4()), body.topic, body.name.strip(), body.email.lower().strip(), body.company.strip(), body.message.strip()))
-        inbox = os.getenv("SALES_EMAIL", "")
         if inbox:
             tasks.add_task(mailer.send, inbox, f"New {body.topic} request from {body.name}",
                            [f"Name: {body.name}", f"E-mail: {body.email}", f"Company: {body.company or 'not given'}", body.message or "No message."],

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
-import { call, download, plural } from "../lib.js";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
+import { call, download, onSignedIn, plural } from "../lib.js";
 import { Busy, Field, Outcome, useAction, useMe } from "../ui.jsx";
 import { CodeReport, Coverage, TlsReport } from "./Report.jsx";
 
@@ -10,15 +10,23 @@ const ABOUT = {
   dependencies: "Checks package files such as requirements.txt and package.json for libraries built on old algorithms.", agility: "Finds algorithm choices written into the code, which make later changes harder. Python, JavaScript, TypeScript and Java.",
 };
 
-export default function Scan() {
-  const [query, setQuery] = useSearchParams();
+/* Results that are not saved to an account stay in this tab's memory, so that Back can show them again.
+   They are never written to disk, and signing out clears them. */
+const results = new Map();
+onSignedIn((on) => { if (!on) results.clear(); });
+
+/* Each tool is its own page: going Back to another one starts it fresh and stops a scan that was running. */
+export default function Scan() { const { key } = useLocation(); return <Tool key={key} at={key} />; }
+
+function Tool({ at }) {
+  const [query, setQuery] = useSearchParams(), before = results.get(at);
   const kind = KINDS.some(([k]) => k === query.get("check")) ? query.get("check") : "repository";
-  const [target, setTarget] = useState(query.get("target") || ""), [token, setToken] = useState(""), [file, setFile] = useState(null);
-  const [allowed, setAllowed] = useState(false), [result, setResult] = useState(null), [seconds, setSeconds] = useState(0);
+  const [target, setTarget] = useState(before?.target || query.get("target") || ""), [token, setToken] = useState(""), [file, setFile] = useState(null);
+  const [allowed, setAllowed] = useState(false), [result, setResult] = useState(before?.result || null), [seconds, setSeconds] = useState(0);
   const act = useAction(), go = useNavigate(), { me } = useMe(), stop = useRef(null);
   useEffect(() => { if (!act.busy) return undefined; const from = Date.now(); setSeconds(0); const t = setInterval(() => setSeconds(Math.round((Date.now() - from) / 1000)), 1000); return () => clearInterval(t); }, [act.busy]);
   useEffect(() => () => stop.current?.abort(), []);
-  const pick = (k) => { stop.current?.abort(); setQuery({ check: k }); setResult(null); act.clear(); setTarget(""); };
+  const pick = (k) => { if (k !== kind) setQuery({ check: k }); };
 
   const run = (e) => {
     e.preventDefault(); setResult(null); stop.current = new AbortController();
@@ -27,7 +35,7 @@ export default function Scan() {
       let body;
       if (kind === "zip") { const form = new FormData(); form.append("file", file); body = await call("/public-scan-zip", { method: "POST", form, signal }); }
       else body = await call({ repository: "/scan-github", domain: "/analyze-tls", dependencies: "/scan-dependencies", agility: "/check-agility" }[kind], { method: "POST", signal, body: kind === "domain" ? { domain: target } : repo });
-      if (body.scan_id) go(`/app/scans/${body.scan_id}`); else setResult({ kind, body, repo });
+      if (body.scan_id) go(`/app/scans/${body.scan_id}`); else { const made = { kind, body, repo: { github_url: repo.github_url } }; results.set(at, { target, result: made }); if (results.size > 10) results.delete(results.keys().next().value); setResult({ kind, body, repo }); }
       return {};
     });
   };

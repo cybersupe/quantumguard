@@ -21,7 +21,7 @@ export function SignIn({ register = false }) {
     if (body.mfa_required) { setLink(null); setTicket(body.mfa_token); return; }
     setSignedIn(true); await reload(); go(nextPage(query), { replace: true });
   };
-  useEffect(() => { if (me && !me.is_demo) go(nextPage(query), { replace: true }); }, []); // eslint-disable-line
+  useEffect(() => { if (me && !me.is_demo) go(nextPage(query), { replace: true }); }, [me]); // eslint-disable-line
 
   if (ticket) return (<Box title="Enter your code"><form onSubmit={(e) => { e.preventDefault(); act.run(async () => { await enter(await call("/auth/mfa/login", { method: "POST", body: { mfa_token: ticket, code } })); }); }}>
     <Field label="Code from your authenticator app" hint="You can use a recovery code instead." value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" required minLength={6} autoFocus />
