@@ -17,8 +17,8 @@ import psycopg2
 from playwright.sync_api import Error, expect, sync_playwright
 
 SITE, API, SHOTS = "http://127.0.0.1:3999", "http://127.0.0.1:8099", sys.argv[1] if len(sys.argv) > 1 else "/tmp/shots"
-PUBLIC = ["/", "/platform", "/solutions", "/pricing", "/resources", "/docs", "/academy", "/about", "/careers", "/contact", "/security", "/privacy", "/terms", "/acceptable-use", "/sign-in", "/register", "/forgot-password", "/demo", "/app/scan"]
-INSIDE = {"/app": None, "/app/scan": "New scan", "/app/scans": "Scans", "/app/inventory": "Cryptographic inventory", "/app/plan": "Migration plan", "/app/assets": "Assets", "/app/alerts": "Alerts", "/app/team": None, "/app/settings": "Settings"}
+PUBLIC = ["/", "/platform", "/solutions", "/pricing", "/resources", "/docs", "/academy", "/about", "/careers", "/contact", "/security", "/privacy", "/terms", "/acceptable-use", "/status", "/sign-in", "/register", "/forgot-password", "/demo", "/app/scan"]
+INSIDE = {"/app": None, "/app/scan": "New scan", "/app/scans": "Scans", "/app/inventory": "Cryptographic inventory", "/app/plan": "Migration plan", "/app/assets": "Assets", "/app/alerts": "Alerts", "/app/report": None, "/app/support": "Support", "/app/team": None, "/app/settings": "Settings"}
 problems, passed, clicked = [], [], 0
 os.makedirs(SHOTS, exist_ok=True)
 

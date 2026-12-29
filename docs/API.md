@@ -10,6 +10,10 @@ Send a token as `Authorization: Bearer <token>`, or an organization key as `X-AP
 | GET | `/admin/leads` | Contact requests | Service administrator |  |
 | PATCH | `/admin/leads/{lead_id}` | Mark a request | Service administrator | `status` |
 | GET | `/admin/summary` | Totals | Service administrator |  |
+| GET | `/admin/support` | Support requests, for the people who run QuantumGuard | Service administrator | `status` |
+| GET | `/admin/support/{ticket_id}` | Read a support request | Service administrator |  |
+| PATCH | `/admin/support/{ticket_id}` | Change the status of a support request | Service administrator | `status` |
+| POST | `/admin/support/{ticket_id}/messages` | Answer a support request | Service administrator | `body` |
 | POST | `/ai-fix` | Rule-based fix template for a finding (no AI model is called). | Anyone | `finding` |
 | POST | `/analyze-tls` | Check a domain | Anyone. Token or `X-API-Key` raises the limit | `domain` |
 | GET | `/assets` | List assets | Organization permission `scan:read` |  |
@@ -60,7 +64,8 @@ Send a token as `Authorization: Bearer <token>`, or an organization key as `X-AP
 | GET | `/org/api-keys` | List API keys | Organization permission `apikey:manage` |  |
 | POST | `/org/api-keys` | Create an API key, shown once | Organization permission `apikey:manage` | `name` `expires_in_days`? |
 | DELETE | `/org/api-keys/{key_id}` | Revoke an API key | Organization permission `apikey:manage` |  |
-| GET | `/org/audit-log` | Security events | Organization permission `audit:read` | `limit` `before` |
+| GET | `/org/audit-log` | Security events | Organization permission `audit:read` | `limit` `before` `kind` `who` |
+| GET | `/org/audit-log/export` | The newest 10,000 events, for your own records or log system. | Organization permission `audit:read` |  |
 | POST | `/org/create` | Create an organization | Signed in | `name` |
 | GET | `/org/invitations` | Invitations waiting for the signed-in user. | Signed in |  |
 | POST | `/org/invitations/{invitation_id}/{decision}` | Answer an invitation: `accept` or `decline` | Signed in |  |
@@ -71,16 +76,20 @@ Send a token as `Authorization: Bearer <token>`, or an organization key as `X-AP
 | GET | `/org/pending` | Invitations not answered yet | Organization permission `member:invite` |  |
 | DELETE | `/org/pending/{invitation_id}` | Withdraw an invitation | Organization permission `member:invite` |  |
 | GET | `/org/scans` | Scans of the organization | Organization permission `scan:read` | `limit` |
+| GET | `/org/subscription` | Plan, limits and what is used | Organization permission `org:read` |  |
+| POST | `/org/subscription/checkout` | Start paying for the organization. Off during the beta | Organization permission `billing:manage` |  |
+| POST | `/org/subscription/portal` | Stripe's own page for cards, invoices and cancelling. Works also when nothing is on sale any more. | Organization permission `billing:manage` |  |
 | POST | `/org/transfer` | Hand the organization to another member. The previous owner stays as an admin. | Organization permission `admin:manage` | `email` |
 | GET | `/overview` | Numbers for the overview page | Signed in |  |
 | GET | `/plan` | Migration tasks | Organization permission `scan:read` |  |
 | POST | `/plan/from-scan/{scan_id}` | Add tasks for the findings of a scan | Organization permission `scan:run` | `algorithm` |
 | DELETE | `/plan/{task_id}` | Delete a task | Organization permission `scan:run` |  |
-| PATCH | `/plan/{task_id}` | Change a task | Organization permission `scan:run` | `status`? `owner_email`? `due_on`? `clear_due`? `note`? |
+| PATCH | `/plan/{task_id}` | Change a task | Organization permission `scan:run` | `status`? `owner_email`? `due_on`? `clear_due`? `note`? `accept_reason`? `accept_until`? |
 | POST | `/public-scan-zip` | Scan an uploaded ZIP file | Anyone. Token or `X-API-Key` raises the limit | `file` |
 | POST | `/rate` | Rate a scan | Anyone. Token or `X-API-Key` raises the limit | `scan_id`? `rating` `comment`? |
 | GET | `/ratings/summary` | Average rating | Anyone |  |
 | POST | `/refresh-plan` | Confirm the plan with Stripe after checkout, without waiting for the webhook. | Signed in | `session_id`? |
+| GET | `/risk-report` | The risk report of the organization | Organization permission `scan:read` |  |
 | POST | `/scan` | Scan a directory on the server (self-hosted installs only). | Only on your own server, with `LOCAL_SCAN_ROOT` | `directory` |
 | POST | `/scan-dependencies` | Flag quantum-vulnerable libraries in package manifests, plus a code scan. | Anyone. Token or `X-API-Key` raises the limit | `github_url` `github_token`? |
 | POST | `/scan-github` | Scan a GitHub repository | Anyone. Token or `X-API-Key` raises the limit | `github_url` `github_token`? |
@@ -91,6 +100,11 @@ Send a token as `Authorization: Bearer <token>`, or an organization key as `X-AP
 | GET | `/scans/{scan_id}/compare/{older_id}` | New, fixed and unchanged findings | Signed in |  |
 | POST | `/scans/{scan_id}/email` | Send a summary to the signed-in person's own confirmed address, never to an address they type. | Signed in |  |
 | POST | `/stripe-webhook` | Messages from Stripe, signature checked | Stripe |  |
+| GET | `/support` | Own support requests, and shared ones for the owner and admins | Signed in |  |
+| POST | `/support` | Send a support request | Signed in | `subject` `category`? `body` `share`? |
+| GET | `/support/{ticket_id}` | A request with its answers | Signed in |  |
+| POST | `/support/{ticket_id}/close` | Close a request | Signed in |  |
+| POST | `/support/{ticket_id}/messages` | Writing again opens a closed request. | Signed in | `body` |
 | POST | `/unified-risk` | Code, domain and agility together | Anyone. Token or `X-API-Key` raises the limit | `github_url` `github_token`? `domain`? |
 
 A question mark after a field means that it is optional.

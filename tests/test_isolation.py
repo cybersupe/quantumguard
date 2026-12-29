@@ -16,7 +16,7 @@ from tests.test_security import make_zip, upload
 
 pytestmark = [needs_db, pytest.mark.usefixtures("client")]
 ROOT = Path(__file__).parent.parent
-TENANT = {"users", "scan_history", "organizations", "org_members", "org_invitations", "api_keys", "assets", "plan_tasks", "notifications", "notification_reads", "audit_log"}
+TENANT = {"users", "scan_history", "organizations", "org_members", "org_invitations", "api_keys", "assets", "plan_tasks", "notifications", "notification_reads", "audit_log", "support_tickets", "support_messages"}
 SYSTEM = {"scan_ratings", "email_tokens", "leads", "schema_migrations", "sessions", "identities", "auth_failures", "deployment", "rate_limits"}
 
 
@@ -45,6 +45,8 @@ def two_orgs(client, person):
             cur.execute("INSERT INTO plan_tasks (id, org_id, target_key, target, algorithm) VALUES (%s, %s, 'k', 't', 'RSA')", (str(uuid.uuid4()), org))
             cur.execute("INSERT INTO notifications (org_id, kind, title) VALUES (%s, 'tls', 't')", (org,))
             cur.execute("INSERT INTO notification_reads (user_id) VALUES (%s)", (p.id,))
+            cur.execute("INSERT INTO support_tickets (id, org_id, user_id, subject, category, shared) VALUES (%s, %s, %s, 's', 'question', TRUE)", (org, org, p.id))
+            cur.execute("INSERT INTO support_messages (id, ticket_id, author_id, body) VALUES (%s, %s, %s, 'private words')", (org, org, p.id))
         p.org = org
         out.append(p)
         api.limiter.reset()
@@ -74,11 +76,12 @@ def test_every_table_is_either_isolated_or_out_of_reach():
 def test_a_query_without_a_filter_shows_only_your_own_organization(two_orgs):
     acme, rival = two_orgs
     with request_of(user=acme.id):
-        for table in TENANT - {"users", "organizations", "notification_reads", "scan_history"}:
+        for table in TENANT - {"users", "organizations", "notification_reads", "scan_history", "support_messages"}:
             assert {r["org_id"] for r in rows(table)} == {acme.org}, table
         assert {r["target"] for r in rows("scan_history")} == {"Acme", "private"} and {r["user_id"] for r in rows("scan_history")} == {acme.id}
         assert [r["id"] for r in rows("organizations")] == [acme.org] and [r["user_id"] for r in rows("notification_reads")] == [acme.id]
         assert [r["id"] for r in rows("users", "id")] == [acme.id]
+        assert [r["ticket_id"] for r in rows("support_messages")] == [acme.org]
     with request_of(key_org=rival.org):
         assert {r["target"] for r in rows("scan_history")} == {"Rival"}
     with request_of():                                         # a request from nobody
@@ -94,7 +97,9 @@ def test_nobody_can_change_or_plant_rows_elsewhere(two_orgs):
                 assert cur.rowcount == 0
         for sql, args in (("INSERT INTO scan_history (id, user_id, target, score, findings, org_id) VALUES ('x', %s, 'x', 1, 1, %s)", (acme.id, rival.org)),
                           ("INSERT INTO org_members (id, org_id, user_id, user_email, role) VALUES ('x', %s, %s, 'x', 'admin')", (rival.org, acme.id)),
-                          ("UPDATE assets SET org_id = %s", (rival.org,)), ("INSERT INTO scan_history (id, user_id, target, score, findings) VALUES ('x', %s, 'x', 1, 1)", (rival.id,))):
+                          ("UPDATE assets SET org_id = %s", (rival.org,)),
+                          ("INSERT INTO support_messages (id, ticket_id, author_id, body) VALUES ('x', %s, %s, 'x')", (rival.org, acme.id)),
+                          ("INSERT INTO support_messages (id, ticket_id, author_id, from_staff, body) VALUES ('x', %s, %s, TRUE, 'I am support')", (acme.org, acme.id)), ("INSERT INTO scan_history (id, user_id, target, score, findings) VALUES ('x', %s, 'x', 1, 1)", (rival.id,))):
             with pytest.raises(psycopg2.errors.InsufficientPrivilege), api.db_cursor() as cur:
                 cur.execute(sql, args)
 

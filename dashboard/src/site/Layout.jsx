@@ -26,11 +26,11 @@ export default function Layout() {
     <main id="content"><Outlet /></main>
     <footer className="foot"><div className="wrap">
       <div className="cols">
-        <div><Link to="/" className="logo"><Logo /></Link><p>QuantumGuard is made by MANGSRI, the technology brand of Mangsri QuantumGuard LLC in Montgomery, Alabama.</p></div>
+        <div><Link to="/" className="logo"><Logo /></Link><p>QuantumGuard is a product of MANGSRI Technologies, the brand of Mangsri QuantumGuard LLC in Montgomery, Alabama.</p></div>
         <div><h2>Product</h2><ul><li><Link to="/platform">Platform</Link></li><li><Link to="/app/scan">Scan now</Link></li><li><Link to="/demo">See the demo</Link></li><li><Link to="/pricing">Pricing</Link></li></ul></div>
         <div><h2>Learn</h2><ul><li><Link to="/docs">Documentation</Link></li><li><Link to="/resources">Resources</Link></li><li><Link to="/academy">QuantumGuard Academy</Link></li><li><a href="https://github.com/cybersupe/quantumguard">Source code</a></li></ul></div>
-        <div><h2>Company</h2><ul><li><Link to="/about">About MANGSRI</Link></li><li><Link to="/careers">Careers</Link></li><li><Link to="/contact">Contact</Link></li></ul></div>
-        <div><h2>Trust</h2><ul><li><Link to="/security">Security</Link></li><li><Link to="/privacy">Privacy</Link></li><li><Link to="/terms">Terms</Link></li><li><Link to="/acceptable-use">Acceptable use</Link></li></ul></div>
+        <div><h2>Company</h2><ul><li><Link to="/about">About MANGSRI Technologies</Link></li><li><Link to="/careers">Careers</Link></li><li><Link to="/contact">Contact</Link></li></ul></div>
+        <div><h2>Trust</h2><ul><li><Link to="/security">Security</Link></li><li><Link to="/status">Service status</Link></li><li><Link to="/privacy">Privacy</Link></li><li><Link to="/terms">Terms</Link></li><li><Link to="/acceptable-use">Acceptable use</Link></li></ul></div>
       </div>
       <p className="base">© 2026 Mangsri QuantumGuard LLC. QuantumGuard is not affiliated with or endorsed by NIST.</p>
     </div></footer>

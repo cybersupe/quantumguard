@@ -13,12 +13,13 @@ class Perm(str, Enum):
     APIKEY_MANAGE = "apikey:manage"
     AUDIT_READ = "audit:read"
     BILLING_MANAGE = "billing:manage"
+    RISK_ACCEPT = "risk:accept"        # decide to live with a finding for now
 
 
 _VIEWER = {Perm.ORG_READ, Perm.SCAN_READ}
 _MEMBER = _VIEWER | {Perm.SCAN_RUN}
 _AUDITOR = _VIEWER | {Perm.AUDIT_READ}
-_ADMIN = _MEMBER | {Perm.MEMBER_INVITE, Perm.MEMBER_REMOVE, Perm.APIKEY_MANAGE, Perm.AUDIT_READ}
+_ADMIN = _MEMBER | {Perm.MEMBER_INVITE, Perm.MEMBER_REMOVE, Perm.APIKEY_MANAGE, Perm.AUDIT_READ, Perm.RISK_ACCEPT}
 
 ROLE_PERMISSIONS: dict[str, frozenset[Perm]] = {
     "viewer": frozenset(_VIEWER),

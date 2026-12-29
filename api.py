@@ -737,6 +737,9 @@ def get_optional_identity(
     elif _presented_token(request, credentials):
         try:
             identity = get_current_user(request, credentials)
+            org = db_get_membership(identity["id"])
+            if org and org["plan"] == "pro":
+                identity = {**identity, "plan": "pro"}
         except HTTPException:
             identity = None  # an expired session still gets the anonymous quota
     request.state.identity = identity
@@ -1470,14 +1473,29 @@ def revoke_api_key(request: Request, key_id: str, ctx: dict = Depends(require(Pe
 
 @app.get("/org/audit-log", tags=["Org"])
 def org_audit_log(ctx: dict = Depends(require(Perm.AUDIT_READ)),
-                  limit: int = Query(100, ge=1, le=500), before: Optional[int] = None):
+                  limit: int = Query(100, ge=1, le=500), before: Optional[int] = None,
+                  kind: str = Query("", max_length=40), who: str = Query("", max_length=254)):
+    return {"events": _events(ctx["org"]["id"], limit, before, kind, who)}
+
+
+@app.get("/org/audit-log/export", tags=["Org"])
+@limiter.limit("10/hour")
+def export_audit_log(request: Request, ctx: dict = Depends(require(Perm.AUDIT_READ))):
+    """The newest 10,000 events, for your own records or log system."""
+    events = _events(ctx["org"]["id"], 10_001)
+    audit(request, "org.audit_export", ctx["user"], ctx["org"]["id"])
+    return {"events": events[:10_000], "more": len(events) > 10_000}
+
+
+def _events(org_id: str, limit: int, before: Optional[int] = None, kind: str = "", who: str = "") -> list:
+    like = lambda text: text.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")  # noqa: E731
     with db_cursor() as cur:
         cur.execute("""SELECT a.id, a.at, a.actor_type, a.actor_id, u.email AS actor_email,
                               a.action, a.target, a.outcome, a.ip
                        FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
-                       WHERE a.org_id = %s AND (%s::bigint IS NULL OR a.id < %s) ORDER BY a.id DESC LIMIT %s""",
-                    (ctx["org"]["id"], before, before, limit))
-        return {"events": [dict(r) for r in cur.fetchall()]}
+                       WHERE a.org_id = %s AND (%s::bigint IS NULL OR a.id < %s) AND a.action LIKE %s AND (%s = '' OR lower(COALESCE(u.email, a.actor_type)) LIKE %s) ORDER BY a.id DESC LIMIT %s""",
+                    (org_id, before, before, f"{like(kind)}%", who, f"%{like(who)}%", limit))
+        return [dict(r) for r in cur.fetchall()]
 
 
 # ============================================================
@@ -1896,6 +1914,8 @@ async def stripe_webhook(request: Request):
 
 def _apply_stripe_event(request: Request, event) -> dict:
     kind, data = event["type"], event["data"]["object"]
+    if billing.apply_event(request, kind, data):
+        return {"received": True}
     if kind == "checkout.session.completed":
         plan = "pro" if data.get("payment_status") in ("paid", "no_payment_required") else None
     elif kind == "customer.subscription.updated":
@@ -2016,6 +2036,6 @@ def ratings_summary(request: Request):
 # Imported last: they add their endpoints to `app` and use the helpers defined above.
 
 from core import mailer, sessions  # noqa: E402
-from services import accounts, assets, business, plan, scans  # noqa: E402,F401
+from services import accounts, assets, billing, business, plan, risk, scans, support  # noqa: E402,F401
 
 app.add_exception_handler(sessions.Reauth, _ask_again)

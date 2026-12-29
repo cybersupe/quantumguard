@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 import api
 from api import app, audit, db_cursor, limiter, require
-from core.rbac import Perm
+from core.rbac import Perm, can
 from services.accounts import not_demo
 from services.scans import _real, get_scan, scope
 from services.store import QUANTUM, complete
@@ -20,14 +20,16 @@ class TaskChange(BaseModel):
     due_on: datetime.date | None = None
     clear_due: bool = False
     note: str | None = Field(None, max_length=2000)
+    accept_reason: str | None = Field(None, max_length=1000)
+    accept_until: datetime.date | None = None
 
 
 @app.get("/plan", tags=["Plan"])
 def read_plan(ctx: dict = Depends(require(Perm.SCAN_READ))):
     with db_cursor() as cur:
-        cur.execute("""SELECT t.*, u.email AS owner_email, u.name AS owner_name, s.id AS scan_id, s.created_at AS scanned_at, s.report->'findings' AS found,
+        cur.execute("""SELECT t.*, u.email AS owner_email, u.name AS owner_name, b.name AS accepted_by_name, s.id AS scan_id, s.created_at AS scanned_at, s.report->'findings' AS found,
                               s.report->'coverage' AS coverage, s.report->'findings_truncated' AS findings_truncated
-                       FROM plan_tasks t LEFT JOIN users u ON u.id = t.owner_id LEFT JOIN LATERAL (
+                       FROM plan_tasks t LEFT JOIN users u ON u.id = t.owner_id LEFT JOIN users b ON b.id = t.accepted_by LEFT JOIN LATERAL (
                            SELECT * FROM scan_history h WHERE h.org_id = t.org_id AND h.target_key = t.target_key AND h.report IS NOT NULL
                            ORDER BY h.created_at DESC LIMIT 1) s ON TRUE
                        WHERE t.org_id = %s ORDER BY t.created_at, t.algorithm""", (ctx["org"]["id"],))
@@ -69,7 +71,15 @@ def plan_from_scan(request: Request, scan_id: str, algorithm: str | None = Query
 @limiter.limit("300/hour")
 def change_task(request: Request, task_id: str, body: TaskChange, ctx: dict = Depends(require(Perm.SCAN_RUN))):
     not_demo(ctx["user"])
-    org = ctx["org"]
+    org, accept = ctx["org"], body.status == "accepted"
+    if accept:
+        today = datetime.date.today()
+        if not can(ctx["role"], Perm.RISK_ACCEPT):
+            raise HTTPException(status_code=403, detail="Only the owner or an admin can accept a risk.")
+        if len((body.accept_reason or "").strip()) < 10 or not body.accept_until:
+            raise HTTPException(status_code=400, detail="To accept a risk, give the reason and the date to look at it again.")
+        if not today < body.accept_until <= today + datetime.timedelta(days=366):
+            raise HTTPException(status_code=400, detail="Choose a review date within the next 12 months.")
     with db_cursor() as cur:
         owner_id = None
         if body.owner_email:
@@ -84,6 +94,9 @@ def change_task(request: Request, task_id: str, body: TaskChange, ctx: dict = De
                     (body.status, body.note, body.owner_email is not None, owner_id, body.clear_due, body.due_on, task_id, org["id"]))
         if not cur.rowcount:
             raise HTTPException(status_code=404, detail="Task not found.")
+        if body.status:
+            cur.execute("""UPDATE plan_tasks SET accept_reason = %s, accept_until = %s, accepted_by = %s, accepted_at = CASE WHEN %s THEN NOW() END, accept_alerted = FALSE
+                           WHERE id = %s AND org_id = %s""", (body.accept_reason.strip() if accept else "", body.accept_until if accept else None, ctx["user"]["id"] if accept else None, accept, task_id, org["id"]))
     if body.status:
         audit(request, "plan.status", ctx["user"], org["id"], f"task:{task_id} status:{body.status}")
     return {"message": "Saved."}

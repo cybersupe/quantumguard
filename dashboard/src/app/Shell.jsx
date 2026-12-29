@@ -3,8 +3,8 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { call, isSignedIn } from "../lib.js";
 import { Busy, Logo, Outcome, useAction, useMe } from "../ui.jsx";
 
-const NAV = [["/app", "Overview"], ["/app/scans", "Scans"], ["/app/inventory", "Inventory"], ["/app/plan", "Plan"], ["/app/assets", "Assets"], ["/app/alerts", "Alerts"], ["/app/team", "Team"]];
-const TITLES = { ...Object.fromEntries(NAV), "/app/plan": "Migration plan", "/app/scan": "New scan", "/app/settings": "Settings", "/app/admin": "Administration" };
+const NAV = [["/app", "Overview"], ["/app/scans", "Scans"], ["/app/inventory", "Inventory"], ["/app/plan", "Plan"], ["/app/assets", "Assets"], ["/app/report", "Report"], ["/app/alerts", "Alerts"], ["/app/team", "Team"]];
+const TITLES = { ...Object.fromEntries(NAV), "/app/plan": "Migration plan", "/app/report": "Risk report", "/app/support": "Support", "/app/scan": "New scan", "/app/settings": "Settings", "/app/admin": "Administration" };
 
 function Account({ me, onOut }) {
   const [open, setOpen] = useState(false), box = useRef(null), { pathname } = useLocation();
@@ -17,7 +17,7 @@ function Account({ me, onOut }) {
   }, [open]);
   return (<div className="account" ref={box}><button type="button" aria-expanded={open} aria-label={`${me.is_demo ? "Demo" : me.name || me.email.split("@")[0]}, account menu`} onClick={() => setOpen(!open)}>{me.is_demo ? "Demo" : me.name || me.email.split("@")[0]}</button>
     <div className={`account-menu ${open ? "" : "shut"}`}><div className="account-who">{me.is_demo ? "Demo visitor" : me.email}{me.org && <div className="quiet">{me.org.name}</div>}</div>
-      <Link to="/app/settings">Settings</Link>{me.platform_admin && <Link to="/app/admin">Administration</Link>}<Link to="/">Home page</Link><Link to="/docs">Documentation</Link><Link to="/contact?topic=support">Get help</Link>
+      <Link to="/app/settings">Settings</Link>{me.platform_admin && <Link to="/app/admin">Administration</Link>}<Link to="/">Home page</Link><Link to="/docs">Documentation</Link><Link to={me.is_demo ? "/contact?topic=support" : "/app/support"}>Support</Link>
       <button type="button" onClick={onOut}>{me.is_demo ? "Leave the demo" : "Sign out"}</button></div></div>);
 }
 
@@ -42,7 +42,7 @@ export default function Shell() {
       <button type="button" className="open-menu" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Close" : "Menu"}</button>
       <nav className="links" aria-label="Dashboard">{me ? NAV.map(([to, label]) => <NavLink key={to} to={to} end={to === "/app"}>{label}{to === "/app/alerts" && unread > 0 && <span className="count" aria-label={`${unread} unread`}>{unread}</span>}</NavLink>)
         : <><Link to="/">Home</Link><Link to="/docs">Documentation</Link><Link to="/sign-in">Sign in to save scans</Link></>}</nav>
-      {me && <form role="search" onSubmit={find}><input type="search" name="search" aria-label="Search scans" placeholder="Search scans" /></form>}
+      {me && <form role="search" onSubmit={find}><input type="search" name="search" aria-label="Search scans" placeholder="Search" /></form>}
       <Link className="btn slim" to="/app/scan">New scan</Link>
       {me && <Account me={me} onOut={() => signOut().then(() => go("/"), (e) => setStuck(e.message))} />}
     </div></header>

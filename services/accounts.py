@@ -528,8 +528,11 @@ def export_my_data(request: Request, user: dict = Depends(get_current_user)):
         events = [dict(r) for r in cur.fetchall()]
         cur.execute("SELECT how, created_at, last_seen_at, ended_at, ip, device FROM sessions WHERE user_id = %s ORDER BY created_at", (user["id"],))
         signins = [dict(r) for r in cur.fetchall()]
+        cur.execute("""SELECT t.subject, t.category, t.status, t.created_at, m.body, m.from_staff, m.created_at AS sent_at FROM support_tickets t JOIN support_messages m ON m.ticket_id = t.id
+                       WHERE t.user_id = %s ORDER BY t.created_at, m.created_at""", (user["id"],))
+        support = [dict(r) for r in cur.fetchall()]
     audit(request, "auth.export", user)
-    return {"profile": profile, "scans": scans, "security_events": events, "sessions": signins}
+    return {"profile": profile, "scans": scans, "security_events": events, "sessions": signins, "support": support}
 
 
 @app.post("/auth/delete-account", tags=["Auth"])
@@ -543,6 +546,9 @@ def delete_account(request: Request, body: DeleteBody, user: dict = Depends(get_
     if user.get("plan") == "pro":
         raise HTTPException(status_code=409, detail="Cancel your paid plan first, so you are not charged again.")
     with db_cursor() as cur:
+        cur.execute("SELECT 1 FROM organizations WHERE owner_id = %s AND subscription_status IN ('active', 'trialing', 'past_due') AND NOT cancel_at_period_end", (user["id"],))
+        if cur.fetchone():
+            raise HTTPException(status_code=409, detail="Cancel your organization's paid plan first, so you are not charged again.")
         cur.execute("""SELECT o.id FROM organizations o JOIN org_members m ON m.org_id = o.id AND m.user_id <> %s
                        WHERE o.owner_id = %s LIMIT 1""", (user["id"], user["id"]))
         if cur.fetchone():

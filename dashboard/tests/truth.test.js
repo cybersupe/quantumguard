@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { PRODUCTION_API, apiOf, config, policy } from "../vercel.mjs";
 import { expect, test } from "vitest";
-import { INFO, counted, findingsCsv, nameOf, posture, relatedControls, scoreText } from "../src/lib.js";
+import { day, INFO, counted, findingsCsv, nameOf, posture, relatedControls, scoreText } from "../src/lib.js";
 import { META } from "../src/site/meta.js";
 import { FIXES, languageOf } from "../src/Fix.jsx";
 import { headline } from "../src/app/Pages.jsx";
@@ -84,4 +84,10 @@ test("the overview headline counts findings and never says safe", () => {
   expect(headline({ weak: 1, quantum: 0, code: 1 })[0]).toBe("One thing to fix now.");
   expect(headline({ weak: 0, quantum: 1, code: 1 })[0]).toBe("One thing to replace by the end of 2030.");
   expect(headline({ weak: 0, quantum: 0, code: 1 })[1]).toMatch(/not proof/);
+});
+
+test("a due date is the same day in every country", () => {
+  process.env.TZ = "America/New_York";
+  expect(day("2026-01-05")).toMatch(/5/);
+  expect(day(null)).toBe("");
 });

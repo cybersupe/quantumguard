@@ -14,8 +14,8 @@ import psycopg2
 from playwright.sync_api import expect, sync_playwright
 
 SITE, SHOTS = "http://127.0.0.1:3999", sys.argv[1] if len(sys.argv) > 1 else "/tmp/shots"
-PUBLIC = ["/", "/platform", "/solutions", "/pricing", "/resources", "/docs", "/academy", "/about", "/careers", "/contact", "/security", "/privacy", "/terms", "/acceptable-use", "/sign-in", "/register", "/forgot-password", "/demo", "/app/scan"]
-INSIDE = ["/app", "/app/scans", "/app/inventory", "/app/plan", "/app/assets", "/app/alerts", "/app/team", "/app/settings"]
+PUBLIC = ["/", "/platform", "/solutions", "/pricing", "/resources", "/docs", "/academy", "/about", "/careers", "/contact", "/security", "/privacy", "/terms", "/acceptable-use", "/status", "/sign-in", "/register", "/forgot-password", "/demo", "/app/scan"]
+INSIDE = ["/app", "/app/scans", "/app/inventory", "/app/plan", "/app/assets", "/app/alerts", "/app/report", "/app/support", "/app/team", "/app/settings"]
 problems, passed = [], []
 os.makedirs(SHOTS, exist_ok=True)
 

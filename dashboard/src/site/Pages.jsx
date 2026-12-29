@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { API, call } from "../lib.js";
+import { API, call, when } from "../lib.js";
 import { Field, Lifelines, Outcome, useAction } from "../ui.jsx";
 
 const Page = ({ title, lead, children }) => <div className="page"><div className="wrap"><h1>{title}</h1>{lead && <p className="lead">{lead}</p>}{children}</div></div>;
@@ -14,10 +14,13 @@ const READY = [
   ["CBOM export", "A cryptography bill of materials in CycloneDX 1.6."],
   ["Compare scans", "What is new, what is fixed and what is unchanged since any earlier scan."],
   ["Migration plan", "Tasks with owners and dates that follow the newest scan."],
+  ["Accepted risks", "An owner or admin can accept a finding for now, with a reason and a date to look again."],
+  ["Risk report", "What is weak, what quantum computers could break, what is late and what changed in 90 days. Print it or download it."],
   ["Scheduled checks and alerts", "Daily or weekly checks on assets you have proved you control."],
-  ["Teams", "Organizations, five roles, invitations, API keys and an audit log."],
+  ["Teams", "Organizations, five roles, invitations, API keys, and an audit log you can filter and download."],
+  ["Support", "Ask us in the dashboard and read the answer there."],
 ];
-const NOT_YET = ["Single sign-on through your company", "A GitHub app or Marketplace action (you can call the API from any pipeline today)", "Jira, Slack or ServiceNow connections", "Scheduled checks of private repositories", "Keys inside cloud services, hardware modules or running systems", "A self-hosted package with support"];
+const NOT_YET = ["Single sign-on through your company", "A GitHub app or Marketplace action (you can call the API from any pipeline today)", "Jira, Slack, ServiceNow or log system connections", "Scheduled checks of private repositories", "Keys inside cloud services, hardware modules or running systems", "A self-hosted package with support"];
 
 export const Platform = () => (<Page title="One place to find, plan and watch" lead="QuantumGuard is a cybersecurity platform for one job: finding the cryptography you have to replace, and helping you replace it.">
   <div className="two ruled" style={{ marginTop: "2.5rem" }}>{READY.map(([name, text]) => <div key={name}><h3>{name}</h3><p>{text}</p></div>)}</div>
@@ -30,13 +33,13 @@ export const Solutions = () => (<Page title="Who uses it, and for what" lead="Th
   <div className="three ruled"><div><h3>Security</h3><p>Build the first inventory of cryptography, rank what matters, and follow it down over time.</p></div><div><h3>Engineering</h3><p>See the exact file and line, what replaces it, and fail a build when a score drops below your limit.</p></div><div><h3>Risk and compliance</h3><p>Export a CBOM and findings as evidence for your own assessment. We do not certify compliance.</p></div></div>
   <h2 style={{ marginTop: "3.5rem" }}>By industry</h2>
   <p className="quiet">Start where data must stay secret for many years, because traffic recorded today could be read later.</p>
-  <div className="two ruled"><div><h3>Financial services</h3><p>Payments and customer records depend on RSA and elliptic curves, in code and in connections to partners.</p></div><div><h3>Healthcare</h3><p>Health records stay sensitive for a lifetime, longer than today's key exchange is expected to last.</p></div><div><h3>Software companies</h3><p>Customers are starting to ask suppliers for a cryptographic inventory. A CBOM is one way to answer.</p></div><div><h3>Government suppliers</h3><p>NIST's 2030 and 2035 dates apply to US federal systems, and reach suppliers through contracts.</p></div></div>
+  <div className="two ruled"><div><h3>Financial services</h3><p>Payments and customer records depend on RSA and elliptic curves, in code and in connections to partners.</p></div><div><h3>Healthcare</h3><p>Health records stay sensitive for a lifetime, longer than today's key exchange is expected to last.</p></div><div><h3>Software companies</h3><p>Customers are starting to ask suppliers for a cryptographic inventory. A CBOM is one way to answer.</p></div><div><h3>Government suppliers</h3><p>US federal high value and high impact systems must move key exchange by the end of 2030 and signatures by the end of 2031. All others follow by 2035. The dates are in <a href="https://csrc.nist.gov/pubs/ir/8547/final">NIST IR 8547</a>, and reach suppliers through contracts.</p></div></div>
   <p style={{ marginTop: "3rem" }}><Link className="btn" to="/contact">Talk about a pilot</Link></p>
 </Page>);
 
 export const Pricing = () => (<Page title="Free during the beta" lead="Every feature, no card. If we add paid plans, they will be optional and nobody is charged without choosing one.">
   <div className="scroll" style={{ marginTop: "2rem" }}><table className="table"><thead><tr><th>What you get</th><th>Without an account</th><th>With a free account</th></tr></thead><tbody>
-    {[["Scans a day", "10", "100"], ["TLS checks", "Yes", "Yes, and saved"], ["PDF, CSV and CBOM", "Yes", "Yes"], ["Saved scans and comparison", "No", "For one year"], ["Team, plan and audit log", "No", "Yes"], ["Scheduled checks", "No", "Up to 25 assets"], ["API keys", "No", "Yes"], ["Uptime promise", "None during beta", "None during beta"]].map((r) => <tr key={r[0]}><td className="strong">{r[0]}</td><td>{r[1]}</td><td>{r[2]}</td></tr>)}
+    {[["Scans a day", "10", "100"], ["TLS checks", "Yes", "Yes, and saved"], ["PDF, CSV and CBOM", "Yes", "Yes"], ["Saved scans and comparison", "No", "For one year"], ["Team, plan, risk report and audit log", "No", "Yes"], ["Scheduled checks", "No", "Up to 25 assets"], ["API keys", "No", "Yes"], ["Support in the dashboard", "No", "Yes, without a promised reply time"], ["Uptime promise", "None during beta", "None during beta"]].map((r) => <tr key={r[0]}><td className="strong">{r[0]}</td><td>{r[1]}</td><td>{r[2]}</td></tr>)}
   </tbody></table></div>
   <p style={{ marginTop: "2rem" }}><Link className="btn" to="/register">Create a free account</Link></p>
 </Page>);
@@ -61,24 +64,25 @@ const CI = `curl -sf ${API}/scan-github \\
 test "$(jq .quantum_readiness_score scan.json)" -ge 70`;
 const ENDPOINTS = [["POST", "/scan-github", "Scan a public repository. Add github_token for a private one", "20 a minute"], ["POST", "/public-scan-zip", "Scan a ZIP file, up to 10 MB", "3 a minute"], ["POST", "/scan-dependencies", "Check package files as well as code", "10 a minute"], ["POST", "/analyze-tls", "Check a public domain", "10 a minute"], ["POST", "/check-agility", "Find hardcoded algorithm choices", "10 a minute"], ["POST", "/unified-risk", "Code, agility and TLS together", "5 a minute"], ["POST", "/export-cbom", "CycloneDX 1.6 CBOM for a repository", "10 a minute"], ["GET", "/scans, /scans/{id}, /inventory", "Your saved scans. Needs a signed-in session", ""], ["GET", "/health", "Service status", ""]];
 export const Docs = () => (<Page title="Documentation"><div className="prose">
-  <ul><li><Link to="#start">Getting started</Link></li><li><Link to="#score">How the score works</Link></li><li><Link to="#confidence">Confidence</Link></li><li><Link to="#limits">What it cannot see</Link></li><li><Link to="#assets">Assets and scheduled checks</Link></li><li><Link to="#api">API</Link></li><li><Link to="#ci">Use it in CI</Link></li></ul>
+  <ul><li><Link to="#start">Getting started</Link></li><li><Link to="#score">How the score works</Link></li><li><Link to="#confidence">Confidence</Link></li><li><Link to="#limits">What it cannot see</Link></li><li><Link to="#assets">Assets and scheduled checks</Link></li><li><Link to="#risk">Risk report and accepted risks</Link></li><li><Link to="#api">API</Link></li><li><Link to="#ci">Use it in CI</Link></li></ul>
   <h2 id="start">Getting started</h2><ol><li><Link to="/app/scan">Scan</Link> a repository, ZIP file or domain. You do not need an account.</li><li><Link to="/register">Create an account</Link> to keep scans and compare them.</li><li>Create an organization on the Team page to share scans, plan the work and schedule checks.</li></ol>
   <h2 id="score">How the score works</h2><p>A code score starts at 100. For each algorithm in each file it loses 20 points if critical, 12 if high and 5 if medium. Five or more critical matches cap it at 40, and ten or more at 25. Low-confidence matches and library code do not count.</p><p>A high score means few rules matched. It is not proof that code is safe or ready for quantum computers.</p>
   <h2 id="confidence">Confidence</h2><p>Each finding is high, medium or low confidence. Low means test files, documentation, library code or a likely hybrid of X25519 with ML-KEM. Python, Java, JavaScript and TypeScript are parsed, and we follow constants, aliases and your own wrapper functions to the call. Other languages are matched line by line against known library calls.</p>
   <h2 id="limits">What it cannot see</h2><ul><li>Files larger than 1 MB, and lines longer than 50,000 characters. The report names every file it did not read, and shows the score as "at most".</li><li>Algorithms chosen while the program runs, for example from a setting. In Python, Java, JavaScript and TypeScript the report lists such calls so you can check them. In other languages it does not.</li><li>Cryptography inside compiled dependencies, cloud services or hardware.</li><li>Repositories over 40 MB compressed, or more than 5,000 files. Scans stop after 60 seconds and say so.</li></ul><p>To leave out files, add patterns to a <code>.quantumguardignore</code> file. The report always says how many files were left out.</p>
   <h2 id="assets">Assets and scheduled checks</h2><p>Add a domain or public repository on the Assets page, then prove you control it: add a DNS TXT record for a domain, or a small file for a repository. After that you can schedule daily or weekly checks. We alert you about new findings, TLS changes, and certificates with 30, 14, 7 or 3 days left. This is a scheduled check, not live monitoring of traffic.</p>
+  <h2 id="risk">Risk report and accepted risks</h2><p>The Report page adds up the newest scan of each project and domain in your organization. A change over 90 days is shown only when both scans read the whole project with the same rules. To accept a risk, an owner or admin gives a reason and a review date of at most 12 months. When the date passes, everyone in the organization gets an alert.</p>
   <h2 id="api">API</h2><p>The address is <code>{API}</code>. Send an organization API key as <code>X-API-Key</code>, made on the Team page. Without a key you have 10 scans a day.</p></div>
   <div className="scroll"><table className="table"><thead><tr><th>Request</th><th>What it does</th><th>Limit</th></tr></thead><tbody>{ENDPOINTS.map(([m, p, d, l]) => <tr key={p}><td className="file">{m} {p}</td><td>{d}</td><td className="nowrap">{l}</td></tr>)}</tbody></table></div>
   <div className="prose"><h2 id="ci">Use it in CI</h2><p>Store an API key as the secret <code>QG_KEY</code>, then add this step. It fails the build when the score is under 70. Public repositories only, unless you also send a GitHub token.</p><pre tabIndex={0}>{CI}</pre></div></Page>);
 
-export const Academy = () => (<Page title="QuantumGuard Academy" lead="Practical technology and security courses from MANGSRI, in English and Telugu.">
+export const Academy = () => (<Page title="QuantumGuard Academy" lead="Practical technology and security courses from MANGSRI Technologies, in English and Telugu.">
   <div className="note warn"><p>The Academy is not open for enrolment yet. We are testing it. Leave your address and we will tell you when it opens.</p></div>
   <div className="three ruled" style={{ margin: "2.5rem 0" }}><div><h3>Learn by doing</h3><p>Short lessons with exercises and a quiz after each part.</p></div><div><h3>Two languages</h3><p>Courses are planned in English and Telugu.</p></div><div><h3>Kept separate</h3><p>Student accounts and data are kept apart from the QuantumGuard security platform.</p></div></div>
   <h2>Planned first courses</h2><ul><li>Cybersecurity basics: accounts, networks, common attacks and how to respond</li><li>Cryptography and the move to post-quantum standards</li><li>Python for security work</li></ul>
   <p className="quiet">A certificate of completion shows that you finished a course. It is not a degree or an accredited or government qualification.</p>
   <p><Link className="btn" to="/contact?topic=academy">Tell me when it opens</Link></p></Page>);
 
-export const About = () => (<Page title="About MANGSRI" lead="MANGSRI is the technology brand of Mangsri QuantumGuard LLC, a company in Montgomery, Alabama, founded in April 2026.">
+export const About = () => (<Page title="About MANGSRI Technologies" lead="MANGSRI Technologies is the brand of Mangsri QuantumGuard LLC, a company in Montgomery, Alabama, founded in April 2026.">
   <div className="two ruled" style={{ marginTop: "2.5rem" }}><div><h3>QuantumGuard</h3><p>A platform that finds cryptography that needs replacing and helps teams move to post-quantum standards.</p></div><div><h3>QuantumGuard Academy</h3><p>Technology and security training in English and Telugu. In preparation.</p></div></div>
   <div className="prose"><h2>Founder</h2><p><strong>Pavansudheer Payyavula</strong> founded the company. He is a cybersecurity engineer with a background in cloud security, enterprise networks and DevSecOps, and holds a master's degree in cybersecurity from Auburn University and the AWS Certified Security Specialty.</p>
   <h2>How we work</h2><ul><li>We say what we found, how sure we are, and what we cannot see.</li><li>We do not advertise features that do not work yet.</li><li>The scanner is open source under the AGPL v3, so you can check what runs on your code.</li></ul><p><Link to="/contact">Get in touch</Link></p></div></Page>);
@@ -101,7 +105,7 @@ export function Contact() {
       <Field label="Message (optional)" hint="Please do not include passwords, keys or customer data.">{(id) => <textarea id={id} value={form.message} onChange={set("message")} maxLength={3000} />}</Field>
       <div className="trap" aria-hidden="true"><label>Leave this empty<input tabIndex={-1} autoComplete="off" value={form.website} onChange={set("website")} /></label></div>
       <Outcome of={act} /><button className="btn" disabled={act.busy}>{act.busy ? "Sending" : "Send"}</button><p className="hint">We use this only to answer you. See the <Link to="/privacy">privacy policy</Link>.</p></form>}
-    <div><h2>Other ways to reach us</h2><p>Help: <a href="mailto:support@quantumguard.site">support@quantumguard.site</a></p><p>Security reports: <a href="mailto:security@quantumguard.site">security@quantumguard.site</a>. Please read <Link to="/security#report">how to report</Link> first.</p><p>You can try the <Link to="/demo">demo</Link> right away, without an account.</p></div></div></Page>);
+    <div><h2>Other ways to reach us</h2><p>Help: sign in and open <Link to="/app/support">Support</Link>, or write to <a href="mailto:support@quantumguard.site">support@quantumguard.site</a>.</p><p>Is something down? See the <Link to="/status">service status</Link>.</p><p>Security reports: <a href="mailto:security@quantumguard.site">security@quantumguard.site</a>. Please read <Link to="/security#report">how to report</Link> first.</p><p>You can try the <Link to="/demo">demo</Link> right away, without an account.</p></div></div></Page>);
 }
 
 export const Security = () => (<Page title="Security" lead="What we do to protect your code and account, and what we have not done yet."><div className="prose">
@@ -119,6 +123,7 @@ export const Privacy = () => (<Page title="Privacy policy" lead="Draft of Decemb
     <tr><td>Assets, plan tasks and notes you enter</td><td>To run checks and track work</td><td>Until you delete them</td></tr>
     <tr><td>Signed-in devices: IP address, browser name, times</td><td>So that you can see them and sign them out</td><td>30 days after the session ends</td></tr>
     <tr><td>IP address, security events</td><td>To limit abuse and investigate incidents</td><td>The security log is kept after an account is deleted, without your e-mail address</td></tr>
+    <tr><td>Support requests and answers</td><td>To help you</td><td>Until you delete your account</td></tr>
     <tr><td>Contact requests</td><td>To answer you</td><td>Until the request is closed and no longer needed</td></tr></tbody></table></div>
   <div className="prose"><h2>What we do not do</h2><ul><li>We do not sell your data or use it for advertising.</li><li>We do not use your code to train AI models.</li><li>We have no advertising or analytics trackers.</li></ul>
   <h2>Companies that process data for us</h2><ul><li>Render: runs the API and database</li><li>Vercel: hosts the website</li><li>Google Firebase: Google sign-in</li><li>Zoho: sends and receives e-mail</li><li>Stripe: payments, if paid plans are ever turned on</li><li>Cloudflare or Google DNS: looks up the DNS record when you verify a domain</li></ul>
@@ -132,7 +137,7 @@ export const Terms = () => (<Page title="Terms of service" lead="Draft of Decemb
   <h2>Results are guidance</h2><p>Scans match known patterns. They miss some problems and report some that are not real. A result is not a security audit, a compliance assessment or a NIST certification. Have a qualified person review findings before you act on them.</p>
   <h2>What you may scan</h2><p>Only what you own or have permission to test. The <Link to="/acceptable-use">acceptable use policy</Link> is part of these terms.</p>
   <h2>Your content</h2><p>Your code and data stay yours. You allow us to process them only to provide the service.</p>
-  <h2>Open source</h2><p>The software is available under the GNU AGPL v3. The QuantumGuard and MANGSRI names and logos are not covered by that license.</p>
+  <h2>Open source</h2><p>The software is available under the GNU AGPL v3. The QuantumGuard and MANGSRI Technologies names and logos are not covered by that license.</p>
   <h2>Price</h2><p>The beta is free. If paid plans start, they are optional, and you will see the price before you agree.</p>
   <h2>Ending your use</h2><p>You can delete your account at any time. We may suspend accounts that break these terms or put others at risk.</p>
   <h2>No warranty, limited liability</h2><p>The service is provided "as is", without warranties of any kind, to the extent the law allows. Our total liability for all claims is limited to the greater of what you paid us in the past 12 months or 100 US dollars.</p>
@@ -143,5 +148,25 @@ export const AcceptableUse = () => (<Page title="Acceptable use and authorized s
   <h2>You may not</h2><ul><li>Check a domain to prepare an attack on it, or against its owner's wishes.</li><li>Use a finding to break into a system or pressure its owner.</li><li>Get around limits with many accounts, or overload the service.</li><li>Upload malware or files made to break the scanner.</li><li>Present a report as a certification or as our approval of a product.</li></ul>
   <h2>How we enforce permission</h2><p>A TLS check makes a few ordinary connections, like a browser does. Scheduled checks need proof that you control the asset. We keep a log of scans by signed-in users, and we suspend accounts that are misused.</p>
   <h2>Report misuse</h2><p>If someone is using QuantumGuard against your systems, write to <a href="mailto:security@quantumguard.site">security@quantumguard.site</a>.</p></div></Page>);
+
+/* Measured by the visitor's own browser, now. We keep no history yet, so none is shown. */
+export function Status() {
+  const [s, setS] = useState({ busy: true });
+  const look = useCallback(async () => {
+    setS({ busy: true });
+    const start = performance.now();
+    try {
+      if (!API) throw new Error();
+      const r = await fetch(`${API}/health`, { cache: "no-store", signal: AbortSignal.timeout(90000) }), body = await r.json();
+      setS({ api: true, db: r.ok && body.db === "postgresql", ms: Math.round(performance.now() - start), at: new Date() });
+    } catch { setS({ api: false, db: null, at: new Date() }); }
+  }, []);
+  useEffect(() => { look(); }, [look]);
+  const row = (name, ok, text) => <tr><td className="strong">{name}</td><td>{s.busy ? "Checking" : <span className={`tag ${ok ? "teal" : ok === null ? "" : "red"}`}>{ok ? "Working" : ok === null ? "Unknown" : "Not working"}</span>}</td><td>{s.busy ? "" : text}</td></tr>;
+  return (<Page title="Service status" lead="Checked from your browser just now."><div role="status"><table className="table" style={{ maxWidth: 720, marginTop: "2rem" }}><thead><tr><th>Part</th><th>Now</th><th>Details</th></tr></thead><tbody>
+    {row("Website", true, "You are reading it")}{row("Scanning service", s.api, s.api ? `Answered in ${s.ms.toLocaleString()} ms` : "No answer")}{row("Accounts and saved scans", s.db, s.db ? "The database answers" : s.api ? "The database does not answer" : "")}</tbody></table></div>
+    <p className="quiet" style={{ marginTop: "1rem" }}>{s.busy ? "This can take a minute if the service was asleep." : `Checked ${when(s.at)}.`}</p><p><button className="btn plain" disabled={s.busy} onClick={look}>Check again</button></p>
+    <p className="quiet">We do not record uptime yet, so we show no history. There is no uptime promise during the beta.</p></Page>);
+}
 
 export const NotFound = () => <Page title="There is no page here" lead="The address may be old or mistyped."><Link className="btn" to="/">Go to the home page</Link></Page>;

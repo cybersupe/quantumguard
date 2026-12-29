@@ -13,8 +13,14 @@
 - Contact and demo requests are stored, and sent to sales when e-mail is set up.
 - Browser tests of 27 pages at three sizes, with accessibility checks.
 - `ops/backup.sh`, which makes a backup and proves that it can be restored.
+- Support requests in the dashboard, with answers from the people who run QuantumGuard. They stay private unless shared with the organization's owner and admins.
+- A risk report for the organization, to print or download.
+- Accepting a risk needs an owner or admin, a reason and a review date. An alert comes when the date passes.
+- Plan and usage for each organization, and buying a Team plan through Stripe. Off until a price is set.
+- The audit log can be filtered and downloaded. A status page checks the service from the visitor's browser.
 
 ### Changed
+- The brand is MANGSRI Technologies.
 - New design. The first page says in one sentence what to fix now, and shows for each finding why it matters, where it is, and a typical line before and after. Tables for everything else. One top bar replaces the side menu.
 - `/overview` lists where each finding is, and `/plan/from-scan/{id}?algorithm=` adds one finding to the plan.
 - New website and dashboard, built with Vite. Public pages are ready-made HTML, so search engines and slow phones get them at once.
@@ -32,6 +38,7 @@
 - A confirmation link works only for the person signed in to that account.
 
 ### Fixed
+- Due dates and review dates no longer show one day early in America.
 - Back, Forward and Refresh return to the same place: page position, search, filters, tabs, list page and a visitor's last result.
 - Going back during a scan stops it. Each tool keeps its own input.
 - Unknown addresses under /app show "There is no page here". A page that cannot load says so, instead of staying blank.

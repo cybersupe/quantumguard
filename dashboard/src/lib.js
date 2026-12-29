@@ -41,7 +41,9 @@ export async function call(path, { method = "GET", body, form, signal } = {}) {
   throw new ApiError(detail || "The service had a problem. Please try again in a moment.", res.status);
 }
 
-export const day = (value) => value ? new Date(value).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+// A date without a time is that day everywhere. Read as UTC it would show the day before in America.
+const local = (value) => new Date(/^\d{4}-\d\d-\d\d$/.test(value) ? `${value}T00:00` : value);
+export const day = (value) => value ? local(value).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
 export const when = (value) => value ? new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
 export const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 

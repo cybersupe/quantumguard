@@ -17,10 +17,10 @@ from core import mailer
 from core.netguard import BlockedTarget, normalize_domain, parse_github_url
 from core.rbac import Perm
 from services.accounts import need_db, need_verified, not_demo
+from services.billing import plan_of
 from services.store import code_report, compare, complete, dumps, target_key, tls_report
 
 logger = logging.getLogger("quantumguard")
-MAX_ASSETS = int(os.getenv("MAX_ASSETS_PER_ORG", "25"))
 EVERY = {"daily": "1 day", "weekly": "7 days"}
 VERIFY_FILE = ".quantumguard-verify"
 
@@ -66,7 +66,7 @@ def list_assets(ctx: dict = Depends(require(Perm.SCAN_READ))):
                 SELECT * FROM scan_history h WHERE h.org_id = a.org_id AND h.target_key = a.kind || ':' || a.target AND h.report IS NOT NULL
                 ORDER BY h.created_at DESC LIMIT 1) s ON TRUE
             WHERE a.org_id = %s ORDER BY a.kind, a.name""", (ctx["org"]["id"],))
-        return {"assets": [dict(r) for r in cur.fetchall()], "limit": MAX_ASSETS, "verify_file": VERIFY_FILE}
+        return {"assets": [dict(r) for r in cur.fetchall()], "limit": plan_of(ctx["org"])["assets"], "verify_file": VERIFY_FILE}
 
 
 @app.post("/assets", tags=["Assets"], status_code=201)
@@ -77,8 +77,9 @@ def add_asset(request: Request, body: AssetBody, ctx: dict = Depends(require(Per
     with db_cursor() as cur:
         cur.execute("SELECT id FROM organizations WHERE id = %s FOR UPDATE", (org_id,))
         cur.execute("SELECT COUNT(*) AS n FROM assets WHERE org_id = %s", (org_id,))
-        if cur.fetchone()["n"] >= MAX_ASSETS:
-            raise HTTPException(status_code=409, detail=f"You have reached the limit of {MAX_ASSETS} assets.")
+        most = plan_of(ctx["org"])["assets"]
+        if cur.fetchone()["n"] >= most:
+            raise HTTPException(status_code=409, detail=f"You have reached the limit of {most} assets.")
         cur.execute("""INSERT INTO assets (id, org_id, kind, target, name, importance, verify_token, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (org_id, kind, target) DO NOTHING RETURNING *""",
                     (asset_id, org_id, body.kind, target, body.name.strip() or target, body.importance, "qg-" + secrets.token_hex(16), ctx["user"]["id"]))
@@ -233,7 +234,16 @@ def run_due(limit: int = 5) -> int:
     return done
 
 
+def remind_accepted() -> None:
+    """An accepted risk is accepted only until its date. Then say so, once."""
+    with system_cursor() as cur:
+        cur.execute("""WITH due AS (UPDATE plan_tasks SET accept_alerted = TRUE WHERE status = 'accepted' AND NOT accept_alerted AND accept_until < CURRENT_DATE RETURNING org_id, target, algorithm)
+                       INSERT INTO notifications (org_id, kind, title, body, link)
+                       SELECT org_id, 'risk', 'Accepted risk to review: ' || algorithm, 'The review date for ' || target || ' has passed. Accept it again or plan the work.', '/app/plan?show=done' FROM due""")
+
+
 def tidy() -> None:
+    remind_accepted()
     days = int(os.getenv("SCAN_RETENTION_DAYS", "365"))
     with system_cursor() as cur:
         cur.execute("DELETE FROM scan_history WHERE created_at < NOW() - make_interval(days => %s)", (days,))

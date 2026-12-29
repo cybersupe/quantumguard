@@ -91,6 +91,9 @@ textarea { min-height: 7rem; resize: vertical; } input[type=file] { font: inheri
 .busy { height: 3px; background: linear-gradient(90deg, transparent, var(--cobalt), transparent) 0 0/40% 100% no-repeat #dfe6f0; animation: slide 1.4s linear infinite; margin-bottom: .8rem; } @keyframes slide { from { background-position: -60% 0; } to { background-position: 160% 0; } }
 .meter { background: #e3e9f1; height: 12px; } .meter i { display: block; height: 100%; background: var(--ink); } .score { display: flex; align-items: center; gap: .9rem; } .score b { min-width: 1.6rem; font-weight: 650; } .score .meter { flex: 1; min-width: 60px; max-width: 200px; height: 8px; } .meter i.bad { background: var(--red-fill); }
 .bars { display: grid; grid-template-columns: max-content 1fr max-content; gap: .5rem 1rem; align-items: center; font-size: .95rem; }
+.strong .quiet { font-weight: 400; }
+@media (max-width: 1340px) { .appbar .in { gap: 1.1rem; } .appbar .links { gap: 1.05rem; } }
+.thread { list-style: none; padding: 0; margin: 0; max-width: 760px; } .thread li { border: 1px solid var(--line); border-radius: 12px; padding: 1rem 1.25rem; margin-bottom: 1rem; } .thread li.staff { background: var(--fog); border-color: var(--fog); } .thread p { margin-bottom: .35rem; }
 .auth { max-width: 440px; margin: 0 auto; } .secret { font-family: var(--code); background: var(--fog); padding: .6rem .8rem; overflow-wrap: anywhere; display: block; }
 dialog { border: 0; border-radius: 16px; padding: 1.75rem; max-width: 460px; width: calc(100% - 2rem); color: var(--ink); } dialog::backdrop { background: rgb(14 27 40 / .55); }
 

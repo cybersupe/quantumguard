@@ -181,17 +181,58 @@ MIGRATIONS = [
             END LOOP;
         END $$;
     """),
+    ("2026-12-29-support-plan-risk", """
+        CREATE TABLE support_tickets (
+            id         TEXT PRIMARY KEY,
+            org_id     TEXT REFERENCES organizations(id) ON DELETE SET NULL,
+            user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            subject    TEXT NOT NULL,
+            category   TEXT NOT NULL CHECK (category IN ('question', 'problem', 'billing', 'security')),
+            status     TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'answered', 'closed')),
+            shared     BOOLEAN NOT NULL DEFAULT FALSE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX idx_support_tickets_user ON support_tickets (user_id, updated_at DESC);
+        CREATE INDEX idx_support_tickets_org ON support_tickets (org_id) WHERE shared;
+        CREATE TABLE support_messages (
+            id         TEXT PRIMARY KEY,
+            ticket_id  TEXT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE,
+            author_id  TEXT REFERENCES users(id) ON DELETE SET NULL,
+            from_staff BOOLEAN NOT NULL DEFAULT FALSE,
+            body       TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+        CREATE INDEX idx_support_messages_ticket ON support_messages (ticket_id, created_at);
+
+        ALTER TABLE organizations ADD COLUMN IF NOT EXISTS stripe_customer_id TEXT,
+            ADD COLUMN stripe_subscription_id TEXT UNIQUE, ADD COLUMN subscription_status TEXT,
+            ADD COLUMN period_end TIMESTAMPTZ, ADD COLUMN cancel_at_period_end BOOLEAN NOT NULL DEFAULT FALSE;
+
+        -- Accepting a risk needs a reason, a person and a date to look again. Older ones have none and ask for review.
+        ALTER TABLE plan_tasks ADD COLUMN accept_reason TEXT NOT NULL DEFAULT '', ADD COLUMN accept_until DATE,
+            ADD COLUMN accepted_by TEXT REFERENCES users(id) ON DELETE SET NULL, ADD COLUMN accepted_at TIMESTAMPTZ,
+            ADD COLUMN accept_alerted BOOLEAN NOT NULL DEFAULT FALSE;
+    """),
+    ("2026-12-29-support-isolation", """
+        ALTER TABLE support_tickets ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY tenant ON support_tickets TO quantumguard_tenant USING (user_id = qg_user() OR (shared AND org_id IN (SELECT qg_orgs())));
+        -- Nobody but staff can write as staff, whatever a request says
+        ALTER TABLE support_messages ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY tenant ON support_messages TO quantumguard_tenant USING (ticket_id IN (SELECT id FROM support_tickets))
+            WITH CHECK (ticket_id IN (SELECT id FROM support_tickets) AND NOT from_staff AND author_id = qg_user());
+    """),
 ]
 
 TENANT_ROLE = "quantumguard_tenant"
-NEEDS_ROLE = {"2026-12-28-tenant-isolation"}
+NEEDS_ROLE = {"2026-12-28-tenant-isolation", "2026-12-29-support-isolation"}
 # What requests may touch at all. Everything else (sessions, identities, tokens, leads...) is out of their reach.
 GRANTS = f"""
     GRANT USAGE ON SCHEMA public TO {TENANT_ROLE};
     GRANT SELECT (id, email, name, plan, scan_count, created_at) ON users TO {TENANT_ROLE};
     GRANT SELECT, UPDATE ON organizations TO {TENANT_ROLE};
     GRANT SELECT ON audit_log TO {TENANT_ROLE};
-    GRANT SELECT, INSERT, UPDATE, DELETE ON scan_history, org_members, org_invitations, api_keys, assets, plan_tasks, notifications, notification_reads TO {TENANT_ROLE};
+    GRANT SELECT, INSERT, UPDATE, DELETE ON scan_history, org_members, org_invitations, api_keys, assets, plan_tasks, notifications, notification_reads, support_tickets, support_messages TO {TENANT_ROLE};
     GRANT USAGE ON SEQUENCE notifications_id_seq TO {TENANT_ROLE};
 """
 

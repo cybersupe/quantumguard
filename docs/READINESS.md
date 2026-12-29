@@ -52,7 +52,7 @@ Without Zoho, only people who sign in with Google can use organizations, because
 | Lawyer reviews privacy policy, terms, permission to scan, AGPL and contributor rights | Lawyer |
 | Paid hosting: no sleeping server, database with backups | Founder |
 | Outside penetration test | Outside firm |
-| Check Stripe for old subscriptions; build and test organization billing | Founder, developer |
+| Check Stripe for old subscriptions; try the built organization billing in Stripe's test mode | Founder, developer |
 | Incident contact, reply times and a status page; practise INCIDENT-RESPONSE.md once | Founder |
 
 ## Known issues
@@ -60,8 +60,8 @@ Without Zoho, only people who sign in with Google can use organizations, because
 | | Effect | What to do |
 |---|---|---|
 | Free server sleeps | First visit takes about a minute | Paid server, or accept in beta |
-| Go, Rust, C and C++ use text rules line by line | Wrong and missed findings | Confidence levels; roadmap 1 |
+| Go, Rust, C and C++ use text rules line by line | Wrong and missed findings | Confidence levels; roadmap 8 |
 | 36% of the Semgrep set was missed on the first try | A clean report is not proof | Said on every report |
 | A lost phone and lost recovery codes need manual help | Slow for the user | Check identity, then clear `totp_enabled_at`, `totp_secret` and `mfa_password_hash` together, moving that hash back to `hashed_password` |
-| No single sign-on | Larger firms may require it | Roadmap 7 |
-| Scans run inside the web request | Very large repositories time out | Size limits; roadmap 5 |
+| No single sign-on | Larger firms may require it | Roadmap 10 |
+| Scans run inside the web request | Very large repositories time out | Size limits; roadmap 11 |

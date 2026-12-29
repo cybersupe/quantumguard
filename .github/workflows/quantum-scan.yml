@@ -148,6 +148,7 @@ jobs:
           RATELIMIT_ENABLED=false python -m uvicorn api:app --port 8099 &
           sleep 8
           python tests/e2e/navigation.py /tmp/shots
+          python tests/e2e/commercial.py /tmp/shots
       - name: Back up that database and prove the copy
         run: |
           pg() { docker run --rm --network host -v "$PWD:/w" -w /w "$@"; }

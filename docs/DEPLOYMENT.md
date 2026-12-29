@@ -20,8 +20,10 @@ Nothing here has been done yet. The founder approves each release. Allow about a
 | `ENVIRONMENT` | `production`, or not set | Any other word than `production`, `staging`, `development` or `test` stops the start |
 | `FRONTEND_URL` | `https://quantumguard.site` | Links in e-mails use the default, which is the same |
 | `FIREBASE_PROJECT_ID` | Project ID from the Firebase console | Google sign-in fails, and without Zoho nobody can use organizations |
-| `PLATFORM_ADMIN_EMAILS` | Your sign-in address | Nobody can open Administration |
+| `PLATFORM_ADMIN_EMAILS` | Your sign-in address | Nobody can open Administration, and the site refuses support requests |
 | `SALES_EMAIL` | Where demo requests go | Requests are stored but not e-mailed |
+| `SUPPORT_EMAIL` | Who is told about support requests | They wait in Administration without a message to you |
+| `BILLING_ENABLED`, `STRIPE_TEAM_PRICE_ID` | Leave unset during the beta | Nothing is for sale |
 | `MONITOR_KEY` | 32 or more random characters. Same value as the GitHub secret `MONITOR_KEY` | Scheduled checks run only while the server is awake |
 | `ZOHO_*`, `MAIL_FROM` | See below | No confirmation, reset or alert e-mails. Only Google users can confirm their address |
 
