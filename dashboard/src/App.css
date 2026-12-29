@@ -114,7 +114,7 @@ body {
 
   /* ── Dashboard hamburger ── */
   .hamburger        { display: flex; }
-  .hamburger-top,
+  .topbar           { padding-left: 64px !important; }
   .nav-hamburger    { display: flex !important; }
   .nav-right,
   .nav-links        { display: none !important; }
