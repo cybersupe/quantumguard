@@ -1,13 +1,14 @@
 // Loaded only when someone chooses Google, so nobody else downloads it.
 import { initializeApp } from "firebase/app";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from "firebase/auth";
+import { SITE } from "./config.jsx";
 import { call, setSignedIn } from "./lib.js";
 
 // Staging has its own Firebase project, so its accounts and tokens mean nothing in production
-const own = import.meta.env, project = own.VITE_FIREBASE_PROJECT || "quantumguard-1deb6";
+const own = import.meta.env;
 const app = initializeApp({
   apiKey: own.VITE_FIREBASE_KEY || "AIzaSyDPAkvvr2d3r1Q1X-d_66mATWuM-odC_uc", // nosec: public identifier, not a secret. Firebase web keys only name the project
-  authDomain: `${project}.firebaseapp.com`, projectId: project, appId: own.VITE_FIREBASE_APP || "1:935526339089:web:52d19bb016cca3dd5757b0",
+  authDomain: SITE.firebase.domain, projectId: SITE.firebase.project, appId: own.VITE_FIREBASE_APP || "1:935526339089:web:52d19bb016cca3dd5757b0",
 });
 
 async function chooseAccount() {

@@ -7,6 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
 SAY = {
+    "GET /org/sso": "Company sign-in settings, for the owner", "PATCH /org/sso": "Turn company sign-in on, or require it", "DELETE /org/sso": "Remove company sign-in", "POST /org/sso/domains": "Add an e-mail domain",
+    "/org/sso/domains/{domain_id}/verify": "Look for the DNS record", "DELETE /org/sso/domains/{domain_id}": "Remove an e-mail domain", "/auth/sso/start": "Start a company sign-in", "/auth/sso/callback": "Where the company's server sends the browser back",
     "GET /support": "Own support requests, and shared ones for the owner and admins", "POST /support": "Send a support request", "/support/{ticket_id}": "A request with its answers", "/support/{ticket_id}/close": "Close a request",
     "GET /admin/support": "Support requests, for the people who run QuantumGuard", "GET /admin/support/{ticket_id}": "Read a support request", "/admin/support/{ticket_id}/messages": "Answer a support request", "PATCH /admin/support/{ticket_id}": "Change the status of a support request",
     "/risk-report": "The risk report of the organization", "/org/subscription": "Plan, limits and what is used", "/org/subscription/checkout": "Start paying for the organization. Off during the beta",
@@ -63,7 +65,7 @@ def build() -> str:
     os.environ.setdefault("ENVIRONMENT", "development")
     sys.path.insert(0, str(ROOT))
     import api
-    out = ["# API", "", "Base address: `https://quantumguard-api.onrender.com`. Written by `ops/api_docs.py` from the code; do not edit by hand.", "",
+    out = ["# API", "", "The base address is shown in the documentation on the site. Written by `ops/api_docs.py` from the code; do not edit by hand.", "",
            "Send a token as `Authorization: Bearer <token>`, or an organization key as `X-API-Key`. Keys work only for scanning. Errors look like `{\"detail\": \"what went wrong\"}`. Status 429 means that a limit was reached.", "",
            "| Method | Address | What it does | Who | Fields |", "|---|---|---|---|---|"]
     special = {"/internal/monitor": "Timer with `X-Monitor-Key`", "/stripe-webhook": "Stripe", "/scan": "Only on your own server, with `LOCAL_SCAN_ROOT`"}

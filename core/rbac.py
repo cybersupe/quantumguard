@@ -13,6 +13,7 @@ class Perm(str, Enum):
     APIKEY_MANAGE = "apikey:manage"
     AUDIT_READ = "audit:read"
     BILLING_MANAGE = "billing:manage"
+    SSO_MANAGE = "sso:manage"          # only the owner: it decides who can get in
     RISK_ACCEPT = "risk:accept"        # decide to live with a finding for now
 
 

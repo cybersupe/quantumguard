@@ -13,8 +13,9 @@ from pydantic import BaseModel, Field
 
 import api
 from api import app, audit, get_current_user, limiter, system_cursor as db_cursor      # accounts are above tenants
-from core import mailer, sessions, tokens, totp
+from core import brand, mailer, sessions, tokens, totp
 from core.migrations import LOCKED_HASH
+from core.ratelimit import client_ip
 
 HOURS = {"verify": 48, "reset": 1}
 
@@ -180,7 +181,7 @@ def resend_verification(request: Request, user: dict = Depends(get_current_user)
 def forgot_password(request: Request, body: ForgotBody, tasks: BackgroundTasks):
     need_db()
     if not mailer.configured():
-        raise HTTPException(status_code=503, detail="We cannot send e-mail yet, so passwords cannot be reset online. Write to support@quantumguard.site.")
+        raise HTTPException(status_code=503, detail=f"We cannot send e-mail yet, so passwords cannot be reset online. Write to {brand.SUPPORT}.")
     user = api.db_get_user(body.email.lower().strip())
     if user and not user.get("is_demo"):
         tasks.add_task(_send_reset, user)      # after the answer, so timing reveals nothing
@@ -203,6 +204,7 @@ def reset_password(request: Request, body: ResetBody):
         cur.execute("""UPDATE users SET password_set = TRUE, token_version = token_version + 1,
                               email_verified_at = COALESCE(email_verified_at, NOW()) WHERE id = %s""", (user_id,))
     audit(request, "auth.password_reset", {"id": user_id})
+    _tell(api.db_get_user_by_id(user_id), "Your password was changed", f"It was changed with a link from an e-mail. Every device was signed out. {NOT_YOU}", request)
     return {"message": "Your password is changed. Sign in with the new one."}
 
 
@@ -296,7 +298,7 @@ def link_google(request: Request, body: LinkBody):
     with db_cursor() as cur:
         _link_google(cur, user["id"], claims["google"])
     audit(request, "auth.google_linked", user)
-    _tell(user, "Google sign-in was added to your account", "You can now sign in with Google. If this was not you, change your password and sign out everywhere in Settings.")
+    _tell(user, "Google sign-in was added to your account", f"You can now sign in with Google. {NOT_YOU}", request)
     return finish_login(request, user, "google")
 
 
@@ -313,12 +315,22 @@ def unlink_google(request: Request, user: dict = Depends(get_current_user)):
             raise HTTPException(status_code=409, detail="No Google account is linked.")
     sessions.end(user["id"], keep=user["session"]["id"])
     audit(request, "auth.google_unlinked", user)
+    _tell(user, "Google sign-in was removed from your account", NOT_YOU, request)
     return {"message": "Google can no longer open this account. Other devices are signed out."}
 
 
-def _tell(user: dict, subject: str, text: str) -> None:
-    if mailer.configured():
-        mailer.send(user["email"], subject, [text], ("Open settings", f"{mailer.SITE}/app/settings"))
+def _tell(user: dict, subject: str, text: str, request: Optional[Request] = None) -> None:
+    """A security message. It cannot be turned off, says when and from where, and never holds a secret."""
+    if user.get("is_demo"):
+        return
+    lines = [text]
+    if request is not None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        lines.append(f"{now:%B} {now.day}, {now:%Y, %H:%M} UTC, from {client_ip(request)} with {sessions.device_name(request.headers.get('user-agent', ''))}.")
+    mailer.later(user["email"], subject, lines, ("Open settings", f"{mailer.SITE}/app/settings"))
+
+
+NOT_YOU = "If this was not you, choose a new password now and sign out everywhere in Settings."
 
 
 # ── Sessions ─────────────────────────────────────────────────
@@ -371,6 +383,7 @@ def reauth(request: Request, body: ReauthBody, user: dict = Depends(get_current_
 
 def finish_login(request: Request, user: dict, how: str = "password") -> dict:
     """A session, or a request for the second step."""
+    sso.refuse_other_ways(request, user)
     if user.get("totp_enabled_at"):
         ticket = tokens.sign({"sub": user["id"], "tv": user["token_version"], "how": how}, "quantumguard-mfa", datetime.timedelta(minutes=5))
         return {"mfa_required": True, "mfa_token": ticket}
@@ -393,6 +406,8 @@ def _check_code(user_id: str, code: str) -> None:
             return
         if digest in user["recovery_hashes"]:
             cur.execute("UPDATE users SET recovery_hashes = array_remove(recovery_hashes, %s), mfa_failures = 0 WHERE id = %s", (digest, user_id))
+            left = len(user["recovery_hashes"]) - 1
+            _tell(user, "A recovery code was used", f"Someone signed in with one of your recovery codes. {left} left. {NOT_YOU}")
             return
         cur.execute("""UPDATE users SET mfa_failures = CASE WHEN mfa_failures >= 4 THEN 0 ELSE mfa_failures + 1 END,
                               mfa_locked_until = CASE WHEN mfa_failures >= 4 THEN NOW() + INTERVAL '15 minutes' END WHERE id = %s""", (user_id,))
@@ -466,6 +481,7 @@ def mfa_enable(request: Request, body: CodeBody, user: dict = Depends(get_curren
         how, user = user["session"]["how"], dict(row)
     sessions.end(user["id"])
     audit(request, "auth.mfa_on", user)
+    _tell(user, "Two-step sign-in is on", "From now on we ask for a code when you sign in. Keep your recovery codes somewhere safe.", request)
     return {"recovery_codes": codes, "session": api._session(request, user, how)}
 
 
@@ -482,7 +498,7 @@ def mfa_disable(request: Request, body: MfaOffBody, user: dict = Depends(get_cur
         drop_two_step(cur, user["id"])
     sessions.end(user["id"], keep=user["session"]["id"])
     audit(request, "auth.mfa_off", user)
-    _tell(user, "Two-step sign-in was turned off", "If this was not you, change your password now and turn it on again.")
+    _tell(user, "Two-step sign-in was turned off", NOT_YOU, request)
     return {"message": "Two-step sign-in is off. Other devices are signed out."}
 
 
@@ -560,3 +576,6 @@ def delete_account(request: Request, body: DeleteBody, user: dict = Depends(get_
     request.state.session_cookie = ""
     audit(request, "auth.delete_account", user)
     return {"message": "Your account is deleted."}
+
+
+from services import sso  # noqa: E402  (last: it uses the functions above)

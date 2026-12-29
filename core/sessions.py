@@ -40,6 +40,29 @@ def start(user_id: str, request: Request, how: str) -> str:
     return sid
 
 
+_BROWSERS = (("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("Chrome/", "Chrome"), ("Safari/", "Safari"))
+_SYSTEMS = (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows"), ("Mac OS", "Mac"), ("Linux", "Linux"))
+
+
+def device_name(agent: str) -> str:
+    """"Chrome on Windows". A label only: a browser can claim anything."""
+    parts = [next((name for mark, name in kind if mark in (agent or "")), "") for kind in (_BROWSERS, _SYSTEMS)]
+    return " on ".join(p for p in parts if p) or "an unknown device"
+
+
+def new_place(user_id: str, sid: str) -> Optional[dict]:
+    """This session, if the person has signed in before but never from this address or this kind of device."""
+    if api.db_pool is None:
+        return None
+    with api.system_cursor() as cur:
+        cur.execute("SELECT id, ip, device FROM sessions WHERE user_id = %s ORDER BY created_at DESC LIMIT 200", (user_id,))
+        rows = [dict(r) for r in cur.fetchall()]
+    now, before = next((r for r in rows if r["id"] == sid), None), [r for r in rows if r["id"] != sid]
+    if not now or not before or any(r["ip"] == now["ip"] or device_name(r["device"]) == device_name(now["device"]) for r in before):
+        return None
+    return now
+
+
 def check(sid: str, user_id: str) -> Optional[dict]:
     """The session if it is still alive. Using it keeps it from going idle, but never past its last hour."""
     if api.db_pool is None:

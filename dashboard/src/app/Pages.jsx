@@ -5,7 +5,7 @@ import { PQC, call, day, download, isQuantum, nameOf, plural, scoreText, setSign
 import { Confirm, CopyText, Field, Load, Outcome, Severity, useAction, useApi, useMe } from "../ui.jsx";
 import { FixPanel, Pick } from "../Fix.jsx";
 import { CodeReport, Figures, TlsReport } from "./Report.jsx";
-import { AcceptRisk, PlanTab, StaffSupport } from "./Business.jsx";
+import { AcceptRisk, PlanTab, SsoTab, StaffSupport } from "./Business.jsx";
 
 export const Head = ({ title, children, side }) => <div className="head row between" style={{ alignItems: "flex-start" }}><div><h1>{title}</h1>{children && <p className="quiet">{children}</p>}</div>{side}</div>;
 export const Empty = ({ children, to, label }) => <div className="empty"><p>{children}</p>{to && <Link className="btn slim" to={to}>{label}</Link>}</div>;
@@ -161,9 +161,9 @@ const ROLES = [["admin", "Admin", "Everything except changing admins and ownersh
 export function Team() {
   const { me, reload } = useMe(), [ask, change] = useQuery();
   if (!me.org) return <NoOrg reload={reload} />;
-  const admin = ["owner", "admin"].includes(me.org.role), tabs = [["people", "People"], admin && ["keys", "API keys"], (admin || me.org.role === "auditor") && ["log", "Audit log"], ["plan", "Plan and usage"], me.org.role === "owner" && !me.is_demo && ["settings", "Organization"]].filter(Boolean), tab = tabs.some(([k]) => k === ask("tab")) ? ask("tab") : "people";
+  const admin = ["owner", "admin"].includes(me.org.role), tabs = [["people", "People"], admin && ["keys", "API keys"], (admin || me.org.role === "auditor") && ["log", "Audit log"], ["plan", "Plan and usage"], me.org.role === "owner" && !me.is_demo && ["sso", "Company sign-in"], me.org.role === "owner" && !me.is_demo && ["settings", "Organization"]].filter(Boolean), tab = tabs.some(([k]) => k === ask("tab")) ? ask("tab") : "people";
   return (<><Head title={me.org.name}>You are {me.org.role === "auditor" ? "an auditor" : me.org.role === "admin" ? "an admin" : me.org.role === "owner" ? "the owner" : `a ${me.org.role}`} here.</Head><div className="tabs" role="tablist">{tabs.map(([k, v]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => change({ tab: k === "people" ? "" : k })}>{v}</button>)}</div>
-    {tab === "people" && <People admin={admin} me={me} reload={reload} />}{tab === "keys" && <Keys />}{tab === "log" && <Log demo={me.is_demo} />}{tab === "plan" && <PlanTab />}{tab === "settings" && <OrgSettings me={me} reload={reload} />}</>);
+    {tab === "people" && <People admin={admin} me={me} reload={reload} />}{tab === "keys" && <Keys />}{tab === "log" && <Log demo={me.is_demo} />}{tab === "plan" && <PlanTab />}{tab === "sso" && <SsoTab />}{tab === "settings" && <OrgSettings me={me} reload={reload} />}</>);
 }
 function NoOrg({ reload }) {
   const { me } = useMe();

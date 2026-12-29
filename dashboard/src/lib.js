@@ -1,5 +1,6 @@
 // API calls and the signed-in session.
-export const API = __API__;          // set at build time: see apiOf in vercel.mjs
+import { apiFor, SITE } from "./config.jsx";
+export const API = typeof window === "undefined" ? SITE.api : apiFor(window.location.origin);
 const KEY = "qg.signed-in";
 
 // The session itself is in a cookie that no script can read, ours included. This is only a note that there may be

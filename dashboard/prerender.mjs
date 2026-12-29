@@ -1,9 +1,10 @@
 // Writes each public page as real HTML, so search engines and slow phones get the text without running code.
 import fs from "node:fs";
 import path from "node:path";
+import { siteConfig } from "./site.config.mjs";
 import { META, render } from "./build-ssr/server.js";
 
-const SITE = "https://quantumguard.site", template = fs.readFileSync("build/index.html", "utf8");
+const SITE = siteConfig(process.env).site, template = fs.readFileSync("build/index.html", "utf8");
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 const head = (url, title, text, index = true) => `<title>${esc(title)}</title>
     <meta name="description" content="${esc(text)}" />${index ? `
@@ -21,5 +22,6 @@ for (const [url, [title, text]] of Object.entries(META)) {
   fs.writeFileSync(file, make(head(url, title, text), render(url)));
 }
 fs.writeFileSync("build/sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${Object.keys(META).map((u) => `  <url><loc>${SITE}${u}</loc></url>`).join("\n")}\n</urlset>\n`);
+fs.writeFileSync("build/robots.txt", `User-agent: *\nAllow: /\nDisallow: /app\n\nSitemap: ${SITE}/sitemap.xml\n`);
 fs.rmSync("build-ssr", { recursive: true });
 console.log(`${Object.keys(META).length} pages written`);

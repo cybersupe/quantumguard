@@ -11,18 +11,23 @@ import html
 import logging
 import os
 import smtplib
+import ssl
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 
 import requests
 
+from core import brand
+
 logger = logging.getLogger("quantumguard")
-SITE = os.getenv("FRONTEND_URL", "https://quantumguard.site").rstrip("/")
+SITE = brand.SITE
 _ZOHO = ("ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET", "ZOHO_REFRESH_TOKEN", "ZOHO_ACCOUNT_ID", "MAIL_FROM")
 _SMTP = ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "MAIL_FROM")
 _token = {"value": "", "expires": 0.0}
 _lock = threading.Lock()
+_queue = ThreadPoolExecutor(2, thread_name_prefix="mail")
 
 
 def transport() -> str | None:
@@ -59,7 +64,7 @@ def render(title: str, paragraphs: list[str], button: tuple[str, str] | None = N
     return (f'<div style="font:16px/1.6 Arial,sans-serif;color:#0e1b28;max-width:560px;margin:0 auto;padding:24px">'
             f'<p style="font-weight:700;margin:0 0 24px">QuantumGuard</p><h1 style="font-size:22px;margin:0 0 16px">'
             f'{html.escape(title)}</h1>{body}<p style="margin:32px 0 0;font-size:13px;color:#52627a">'
-            f'Mangsri QuantumGuard LLC, Montgomery, Alabama</p></div>')
+            f'{html.escape(brand.PRODUCT)} by {html.escape(brand.BRAND)}. {html.escape(brand.COMPANY)}, {html.escape(brand.PLACE)}</p></div>')
 
 
 def send(to: str, subject: str, paragraphs: list[str], button: tuple[str, str] | None = None) -> bool:
@@ -83,10 +88,18 @@ def send(to: str, subject: str, paragraphs: list[str], button: tuple[str, str] |
             message["From"], message["To"], message["Subject"] = os.environ["MAIL_FROM"], to, subject
             message.set_content("\n\n".join([subject, *paragraphs, *([button[1]] if button else [])]))
             message.add_alternative(content, subtype="html")
-            with smtplib.SMTP_SSL(os.environ["SMTP_HOST"], int(os.getenv("SMTP_PORT", "465")), timeout=20) as server:
+            with smtplib.SMTP_SSL(os.environ["SMTP_HOST"], int(os.getenv("SMTP_PORT", "465")), timeout=20, context=ssl.create_default_context()) as server:
                 server.login(os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"])
                 server.send_message(message)
         return True
     except Exception as exc:
         logger.error("E-mail failed via %s: %s: %s", kind, type(exc).__name__, str(exc)[:120])
         return False
+
+
+def later(to: str, subject: str, paragraphs: list[str], button: tuple[str, str] | None = None) -> None:
+    """Send without making the person wait for the mail server."""
+    if os.getenv("ENVIRONMENT") == "test" and not os.getenv("SMTP_HOST"):
+        send(to, subject, paragraphs, button)
+    elif configured():
+        _queue.submit(send, to, subject, paragraphs, button)

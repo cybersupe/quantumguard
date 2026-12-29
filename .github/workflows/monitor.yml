@@ -14,9 +14,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       MONITOR_KEY: ${{ secrets.MONITOR_KEY }}
+      API_URL: ${{ vars.API_URL || 'https://quantumguard-api.onrender.com' }}
     steps:
       - name: Ask the service to check what is due
         if: env.MONITOR_KEY != ''
         run: |
           curl -sf --retry 5 --retry-delay 20 --retry-all-errors -m 280 -X POST \
-            -H "X-Monitor-Key: $MONITOR_KEY" https://quantumguard-api.onrender.com/internal/monitor
+            -H "X-Monitor-Key: $MONITOR_KEY" "$API_URL/internal/monitor"

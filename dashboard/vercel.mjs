@@ -2,22 +2,21 @@
 // API this build talks to: production, staging and local tests get the same rules, each with its own address.
 // Only one Vercel configuration file may exist, so there is no vercel.json.
 
+import { apiOf, PRODUCTION_API, redirectsFrom, siteConfig } from "./site.config.mjs";
+
 const env = process.env;
-export const PRODUCTION_API = "https://api.quantumguard.site";
-// A preview must never quietly use the production API. Without VITE_API_URL it has none, and says so.
-export const apiOf = (e) => (e.VITE_API_URL || (e.VERCEL_ENV === "preview" ? "" : PRODUCTION_API)).replace(/\/+$/, "");
+export { apiOf, PRODUCTION_API };
 
 export function policy(e) {
-  const api = apiOf(e), project = e.VITE_FIREBASE_PROJECT || "quantumguard-1deb6";
-  if (api && !/^https:\/\/[a-z0-9.-]+$/.test(api) && !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(api)) throw new Error("VITE_API_URL must be an https:// address without a path");
+  const { api, sites, firebase } = siteConfig(e), apis = [...new Set([api, ...sites.map((s) => s.api)])];
   return Object.entries({
     "default-src": "'self'",
     "script-src": "'self' https://apis.google.com",
     "style-src": "'self' 'unsafe-inline'",
     "img-src": "'self' data: https://*.googleusercontent.com",
     "font-src": "'self'",
-    "connect-src": ["'self'", api, "https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com"].filter(Boolean).join(" "),
-    "frame-src": `https://${project}.firebaseapp.com https://accounts.google.com`,
+    "connect-src": ["'self'", ...apis, "https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com"].filter(Boolean).join(" "),
+    "frame-src": `https://${firebase.domain} https://accounts.google.com`,
     "frame-ancestors": "'none'", "base-uri": "'self'", "form-action": "'self'", "object-src": "'none'",
   }).map(([k, v]) => `${k} ${v}`).join("; ");
 }
@@ -28,6 +27,7 @@ export const config = {
   outputDirectory: "build",
   cleanUrls: true,
   redirects: [
+    ...redirectsFrom(env),
     { source: "/scanner", destination: "/app/scan" },
     { source: "/tls", destination: "/app/scan?check=domain" },
     { source: "/agility", destination: "/app/scan?check=agility" },

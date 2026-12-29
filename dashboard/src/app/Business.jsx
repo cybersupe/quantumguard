@@ -1,9 +1,10 @@
 // Support requests, the organization's plan, and the risk report.
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
+import { Mail } from "../config.jsx";
 import { useQuery } from "../moves.jsx";
 import { PQC, call, day, download, nameOf, plural, scoreText, toCsv, when } from "../lib.js";
-import { Field, Load, Outcome, useAction, useApi, useMe } from "../ui.jsx";
+import { Confirm, CopyText, Field, Load, Outcome, useAction, useApi, useMe } from "../ui.jsx";
 import { Figures } from "./Report.jsx";
 import { Empty, Head, NeedOrg, headline } from "./Pages.jsx";
 
@@ -19,7 +20,7 @@ export function Support() {
   return (<><Head title="Support">Your requests and our answers, kept in one place.</Head><Load from={from}>{(d) => (<>
     {d.tickets.length > 0 && <table className="table stackable"><thead><tr><th>Request</th><th>About</th><th>Status</th><th>Last change</th></tr></thead><tbody>{d.tickets.map((t) => <tr key={t.id}><td data-label="Request" className="strong"><div><Link to={`/app/support/${t.id}`}>{t.subject}</Link>{!t.mine && <div className="quiet">Shared by a colleague</div>}</div></td><td data-label="About">{ABOUT[t.category]}</td><td data-label="Status"><State value={t.status} /></td><td data-label="Last change">{when(t.updated_at)}</td></tr>)}</tbody></table>}
     {me.is_demo ? <div className="note"><p>The demo cannot send requests. <Link to="/contact?topic=support">Write to us here</Link> instead.</p></div>
-      : !d.open_for_requests ? <div className="note warn"><p>We cannot take requests here yet. Write to <a href="mailto:support@quantumguard.site">support@quantumguard.site</a>.</p></div>
+      : !d.open_for_requests ? <div className="note warn"><p>We cannot take requests here yet. Write to <Mail to="support" />.</p></div>
         : <section><h2>New request</h2><form style={{ maxWidth: 620 }} onSubmit={(e) => { e.preventDefault(); act.run(async () => { const r = await call("/support", { method: "POST", body: form }); go(`/app/support/${r.id}`); return {}; }); }}>
           <Field label="Subject" value={form.subject} onChange={set("subject")} required minLength={3} maxLength={150} />
           <Field label="What is it about?">{(id) => <select id={id} value={form.category} onChange={set("category")}>{Object.entries(ABOUT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>}</Field>
@@ -68,6 +69,25 @@ export function PlanTab() {
     <Outcome of={act} />
     {d.on_sale && d.plan === "free" && <section><h2>{d.team.name} plan</h2><p>Up to {d.team.assets} assets and {d.team.scans_a_day.toLocaleString()} scans a day for each person. {d.price ? `${money(d.price)}, plus tax where it applies.` : "The price is shown before you pay."}</p>{d.can_manage ? <button className="btn" disabled={act.busy} onClick={() => leave("checkout")}>Continue to payment</button> : <p className="quiet">Only the owner can buy or change a plan.</p>}<p className="hint">You pay on Stripe's page. We never see your card.</p></section>}
     {d.has_customer && <p style={{ marginTop: "1.5rem" }}><button className="btn plain" disabled={act.busy} onClick={() => leave("portal")}>Manage payment, invoices or cancel</button></p>}</>)}</Load>);
+}
+
+// ── Company sign-in ──────────────────────────────────────────
+export function SsoTab() {
+  const from = useApi("/org/sso"), act = useAction(), [domain, setDomain] = useState(""), [form, setForm] = useState(null), [ask, setAsk] = useState(null);
+  const doIt = (path, method, body) => act.run(async () => { const r = await call(`/org/sso${path}`, { method, body }); from.reload(); return r; });
+  return (<Load from={from}>{({ connection: c, domains, callbacks }) => {
+    const proven = domains.some((d) => d.verified_at), f = form || { issuer: c?.issuer || "", client_id: c?.client_id || "", client_secret: "", default_role: c?.default_role || "viewer" }, set = (k) => (e) => setForm({ ...f, [k]: e.target.value });
+    return (<div style={{ maxWidth: 760 }}><p>Let colleagues sign in with your company's own accounts: Microsoft Entra ID, Okta, Google Workspace or another OpenID Connect service.</p><Outcome of={act} />
+      <section><h2>1. Prove your e-mail domains</h2>{domains.length > 0 && <table className="table stackable"><tbody>{domains.map((d) => <tr key={d.id}><td data-label="Domain" className="strong">{d.domain}</td><td data-label="Record">{d.verified_at ? <span className="tag teal">Proven</span> : <div>Add this TXT record in DNS:<div className="file">_quantumguard-sso.{d.domain}</div><div className="file">{d.token}</div><CopyText text={d.token} label="Copy value" /></div>}</td><td className="right">{!d.verified_at && <button className="btn plain slim" disabled={act.busy} onClick={() => doIt(`/domains/${d.id}/verify`, "POST")}>Check now</button>} <button className="linkish" disabled={act.busy} onClick={() => setAsk({ title: `Remove ${d.domain}?`, text: "People with this address can no longer use company sign-in.", label: "Remove domain", run: () => doIt(`/domains/${d.id}`, "DELETE") })}>Remove</button></td></tr>)}</tbody></table>}
+        <form className="row" style={{ alignItems: "flex-end", marginTop: "1rem" }} onSubmit={(e) => { e.preventDefault(); doIt("/domains", "POST", { domain }).then((r) => r && setDomain("")); }}><div><label htmlFor="sd">Domain</label><input id="sd" required minLength={3} value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="example.com" /></div><button className="btn plain" disabled={act.busy}>Add domain</button></form></section>
+      <section><h2>2. Connect your identity provider</h2><p>Create a web application there and enter {callbacks.length > 1 ? "these redirect addresses" : "this redirect address"}:</p>{callbacks.map((u) => <code key={u} className="secret" style={{ marginBottom: ".5rem" }}>{u}</code>)}
+        <form style={{ marginTop: "1.25rem" }} onSubmit={(e) => { e.preventDefault(); doIt("", "POST", f).then((r) => r && setForm(null)); }}><Field label="Issuer address" type="url" required value={f.issuer} onChange={set("issuer")} placeholder="https://login.microsoftonline.com/your-tenant-id/v2.0" /><Field label="Client ID" required value={f.client_id} onChange={set("client_id")} autoComplete="off" /><Field label="Client secret" type="password" required={!c?.has_secret} value={f.client_secret} onChange={set("client_secret")} autoComplete="off" hint={c?.has_secret ? "A secret is saved. Leave this empty to keep it." : "We store it encrypted and never show it again."} />
+          <Field label="Role for new people">{(id) => <select id={id} value={f.default_role} onChange={set("default_role")}><option value="viewer">Viewer</option><option value="member">Member</option><option value="auditor">Auditor</option></select>}</Field><button className="btn" disabled={act.busy}>Save connection</button></form></section>
+      {c && <section><h2>3. Turn it on</h2><label className="check"><input type="checkbox" checked={c.enabled} disabled={act.busy || (!proven && !c.enabled)} onChange={(e) => doIt("", "PATCH", { enabled: e.target.checked })} /><span>Allow company sign-in{!proven && " (prove a domain first)"}</span></label>
+        <label className="check" style={{ marginTop: ".8rem" }}><input type="checkbox" checked={c.required} disabled={act.busy || !c.enabled || !c.last_ok_at} onChange={(e) => (e.target.checked ? setAsk({ title: "Require company sign-in?", text: "Members with your domains are signed out and can no longer use a password or Google. You, the owner, still can, in case your provider fails.", label: "Require it", run: () => doIt("", "PATCH", { required: true }) }) : doIt("", "PATCH", { required: false }))} /><span>Require it for everyone with your domains{!c.last_ok_at && " (possible after the first successful sign-in)"}</span></label>
+        <p className="hint" style={{ marginTop: "1rem" }}>{c.last_ok_at ? `Last successful sign-in: ${when(c.last_ok_at)}.` : "Nobody has signed in this way yet."} People you remove at your provider cannot sign in again, and an open session ends within 24 hours. Remove them on the People tab to end access at once.</p>
+        <button className="btn plain slim" disabled={act.busy} onClick={() => setAsk({ title: "Remove company sign-in?", text: "Colleagues without a password must set one with \"Forgot your password?\", which needs working e-mail.", label: "Remove", run: () => doIt("", "DELETE") })}>Remove the connection</button></section>}
+      {ask && <Confirm title={ask.title} text={ask.text} label={ask.label} onClose={() => setAsk(null)} onYes={ask.run} />}</div>); }}</Load>);
 }
 
 // ── Accepting a risk ─────────────────────────────────────────

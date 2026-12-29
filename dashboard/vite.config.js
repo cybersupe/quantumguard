@@ -1,10 +1,10 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
-import { apiOf } from "./vercel.mjs";
+import { siteConfig } from "./site.config.mjs";
 
 export default defineConfig({
   plugins: [react()],
-  define: { __API__: JSON.stringify(apiOf(process.env)) },
+  define: { __SITE__: JSON.stringify(siteConfig(process.env)) },
   build: { outDir: "build", assetsInlineLimit: 0 },
   server: { port: 3000 },
   test: { environment: "node", include: ["tests/*.test.js"] },

@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 import api
 from api import app, audit, db_cursor, get_current_user, limiter, system_cursor
-from core import mailer
+from core import brand, mailer
 from services.accounts import need_db, not_demo
 from services.business import platform_admin
 
@@ -73,7 +73,7 @@ def my_tickets(user: dict = Depends(get_current_user)):
 def open_ticket(request: Request, body: NewTicket, tasks: BackgroundTasks, user: dict = Depends(get_current_user)):
     need_db(), not_demo(user)
     if not staffed():
-        raise HTTPException(status_code=503, detail="We cannot take requests here yet. Write to support@quantumguard.site.")
+        raise HTTPException(status_code=503, detail=f"We cannot take requests here yet. Write to {brand.SUPPORT}.")
     org, ticket_id, text = api.db_get_membership(user["id"]), str(uuid.uuid4()), _clean(body.body)
     with db_cursor() as cur:
         cur.execute("SELECT COUNT(*) AS n FROM support_tickets WHERE user_id = %s AND status <> 'closed'", (user["id"],))

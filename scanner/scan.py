@@ -15,6 +15,7 @@
 #   PHASE 7  Clean repo detection with explicit message
 # ============================================================
 
+from core import brand
 import ast
 import os
 import re
@@ -1332,8 +1333,8 @@ def generate_report(directory: str) -> Dict[str, Any]:
     report = {
         "meta":{
             "tool":"QuantumGuard","version":"3.0",
-            "company":"Mangsri QuantumGuard LLC",
-            "website":"https://quantumguard.site",
+            "company":brand.COMPANY,
+            "website":brand.SITE,
             "standards":["NIST FIPS 203 (ML-KEM)","NIST FIPS 204 (ML-DSA)","NIST FIPS 205 (SLH-DSA)"],
             "scanned_at":datetime.now().isoformat(),"license":"AGPL v3",
         },

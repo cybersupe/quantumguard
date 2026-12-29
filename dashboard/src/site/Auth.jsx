@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
+import { Mail } from "../config.jsx";
 import { call, setSignedIn } from "../lib.js";
 import { Busy, Field, Outcome, useAction, useMe } from "../ui.jsx";
 
@@ -8,20 +9,37 @@ const Box = ({ title, children }) => <div className="page"><div className="wrap"
 // Only ever go to a page of this app after signing in
 const nextPage = (query) => { const to = query.get("next") || ""; return /^\/(app(\/|\?|$)|verify-email$)/.test(to) ? to : "/app"; };
 
+const SSO_SAYS = {
+  expired: "This sign-in took too long or was started in another browser. Please try again.", cancelled: "The company sign-in was cancelled.",
+  server: "Your company's sign-in server did not accept us. Ask your administrator to check the settings.", token: "The answer from your company could not be trusted, so we did not use it. Tell your administrator.",
+  address: "Your company sent an e-mail address that does not belong to its proven domains. Tell your administrator.", again: "Your company did not confirm a new sign-in. Ask your administrator to send the sign-in time (auth_time).",
+  invite: "You have an account, but you are not in this organization. Ask its owner to invite you, accept the invitation, then try again.",
+};
+function CompanySignIn({ next, email: known = "", onBack }) {
+  const act = useAction(), [email, setEmail] = useState(known);
+  return (<Box title="Company sign-in"><p>Enter your work address. We send you to your company's own sign-in page.</p><form onSubmit={(e) => { e.preventDefault(); act.run(async () => { window.location.assign((await call("/auth/sso/start", { method: "POST", body: { email, next } })).url); return {}; }); }}>
+    <Field label="Work e-mail" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required autoFocus /><Outcome of={act} /><div className="row"><button className="btn" disabled={act.busy}>{act.busy ? "One moment" : "Continue"}</button><button type="button" className="linkish" onClick={onBack}>Other ways to sign in</button></div></form></Box>);
+}
+
 export function SignIn({ register = false }) {
+  const [company, setCompany] = useState(false);
   const [form, setForm] = useState({ email: "", password: "", name: "" });
   const [ticket, setTicket] = useState(null);
   const [code, setCode] = useState("");
   const [link, setLink] = useState(null);
   const [query] = useSearchParams();
-  const go = useNavigate(), act = useAction(), { me, reload } = useMe();
+  const go = useNavigate(), act = useAction(), { me, reload } = useMe(), sso = query.get("sso");
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   const enter = async (body) => {
     if (body.link_required) { setLink(body); setForm({ ...form, password: "" }); return; }
     if (body.mfa_required) { setLink(null); setTicket(body.mfa_token); return; }
-    setSignedIn(true); await reload(); go(nextPage(query), { replace: true });
+    setSignedIn(true);
+    if (sso === "link") await call("/auth/sso/link", { method: "POST" });
+    await reload(); go(nextPage(query), { replace: true });
   };
-  useEffect(() => { if (me && !me.is_demo) go(nextPage(query), { replace: true }); }, [me]); // eslint-disable-line
+  // Back from the company's page: the session is already in the cookie
+  useEffect(() => { if (sso === "done") { setSignedIn(true); reload().then(() => go(nextPage(query), { replace: true })); } }, []); // eslint-disable-line
+  useEffect(() => { if (me && !me.is_demo && sso !== "link") go(nextPage(query), { replace: true }); }, [me]); // eslint-disable-line
 
   if (ticket) return (<Box title="Enter your code"><form onSubmit={(e) => { e.preventDefault(); act.run(async () => { await enter(await call("/auth/mfa/login", { method: "POST", body: { mfa_token: ticket, code } })); }); }}>
     <Field label="Code from your authenticator app" hint="You can use a recovery code instead." value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" required minLength={6} autoFocus />
@@ -31,11 +49,16 @@ export function SignIn({ register = false }) {
     <p>{link.email} already has a QuantumGuard account with a password. Enter that password once. After that, Google opens the account.</p>
     <Field label="QuantumGuard password" type="password" value={form.password} onChange={set("password")} autoComplete="current-password" required autoFocus />
     <Outcome of={act} /><div className="row"><button className="btn" disabled={act.busy}>{act.busy ? "Checking" : "Link and sign in"}</button><button type="button" className="linkish" onClick={() => { setLink(null); act.clear(); }}>Start again</button></div><p style={{ marginTop: "1.5rem" }}><Link to="/forgot-password">Forgot your password?</Link></p></form>
-    : <p>{link.email} already has an account that this Google account may not open. Write to support@quantumguard.site.</p>}</Box>);
+    : <p>{link.email} already has an account that this Google account may not open. Write to <Mail to="support" />.</p>}</Box>);
 
+  if (sso === "done") return <Box title="Signing you in"><Busy>One moment</Busy></Box>;
+  if (company) return <CompanySignIn next={nextPage(query)} email={form.email} onBack={() => setCompany(false)} />;
   const to = query.get("next") ? `?next=${encodeURIComponent(nextPage(query))}` : "";
   return (<Box title={register ? "Create your account" : "Sign in"}>
+    {sso === "failed" && <div className="note bad" role="alert"><p>{SSO_SAYS[query.get("why")] || SSO_SAYS.server}</p></div>}
+    {sso === "link" && <div className="note"><p>Your company knows you, and you already have an account here. Sign in once the way you did before. After that, company sign-in opens this account.</p></div>}
     <button className="btn plain" style={{ width: "100%" }} disabled={act.busy} onClick={() => act.run(async () => { const { googleSignIn } = await import("../google.js"); await enter(await googleSignIn()); })}>Continue with Google</button>
+    {!register && sso !== "link" && <button className="btn plain" style={{ width: "100%", marginTop: ".6rem" }} disabled={act.busy} onClick={() => { act.clear(); setCompany(true); }}>Use company sign-in</button>}
     <p className="quiet small" style={{ margin: "1.1rem 0", textAlign: "center" }}>or use your e-mail address</p>
     <form onSubmit={(e) => { e.preventDefault(); act.run(async () => { await enter(await call(register ? "/auth/register" : "/auth/login", { method: "POST", body: register ? form : { email: form.email, password: form.password } })); }); }}>
       {register && <Field label="Name (optional)" value={form.name} onChange={set("name")} autoComplete="name" maxLength={100} />}

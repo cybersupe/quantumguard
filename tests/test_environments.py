@@ -30,7 +30,7 @@ def test_staging_starts_with_production_rules():
 
 
 @pytest.mark.parametrize("change,why", [
-    ({"DATABASE_URL": ""}, "DATABASE_URL is required"), ({"CORS_ORIGINS": ""}, "its own CORS_ORIGINS"), ({"FRONTEND_URL": ""}, "exact https"),
+    ({"DATABASE_URL": ""}, "DATABASE_URL is required"), ({"CORS_ORIGINS": ""}, "its own CORS_ORIGINS"), ({"FRONTEND_URL": ""}, "must set its own CORS_ORIGINS and FRONTEND_URL"),
     ({"CORS_ORIGINS": "https://staging.quantumguard.site,https://quantumguard.site"}, "production site"), ({"CORS_ORIGINS": "*"}, "exact https"),
     ({"CORS_ORIGINS": "http://staging.quantumguard.site"}, "exact https"), ({"STRIPE_SECRET_KEY": "sk_" + "live_x"}, "live payment"), ({"ZOHO_REFRESH_TOKEN": "x"}, "live payment or e-mail"),
     ({"ENVIRONMENT": "stagng"}, "must be one of"), ({"JWT_SECRET_KEY": "short"}, "at least 32")])

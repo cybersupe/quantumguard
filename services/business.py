@@ -9,8 +9,9 @@ from pydantic import BaseModel, Field
 
 import api
 from api import app, audit, db_cursor, get_current_user, limiter, require, system_cursor
-from core import mailer, sessions
+from core import brand, mailer, sessions
 from core.rbac import Perm
+from services import accounts
 from services.accounts import need_db, not_demo
 from services.store import code_report, dumps, target_key
 
@@ -42,7 +43,7 @@ def contact(request: Request, body: ContactBody, tasks: BackgroundTasks):
     inbox, admins = os.getenv("SALES_EMAIL", "").strip(), os.getenv("PLATFORM_ADMIN_EMAILS", "").strip()
     if not admins and not (inbox and mailer.configured()):
         # Nobody could ever read it, so do not say that we will reply
-        raise HTTPException(status_code=503, detail="We cannot take messages here yet. Write to support@quantumguard.site.")
+        raise HTTPException(status_code=503, detail=f"We cannot take messages here yet. Write to {brand.SUPPORT}.")
     if not body.website:
         with system_cursor() as cur:
             cur.execute("INSERT INTO leads (id, topic, name, email, company, message) VALUES (%s, %s, %s, %s, %s, %s)",
@@ -118,6 +119,8 @@ def transfer_org(request: Request, body: NewOwner, ctx: dict = Depends(require(P
         cur.execute("UPDATE organizations SET owner_id = %s WHERE id = %s", (member["user_id"], org["id"]))
         cur.execute("UPDATE org_members SET role = CASE WHEN user_id = %s THEN 'owner' ELSE 'admin' END WHERE org_id = %s AND user_id IN (%s, %s)",
                     (member["user_id"], org["id"], member["user_id"], user["id"]))
+    for person in (user, {"email": member["user_email"]}):
+        accounts._tell(person, f"{org['name']} has a new owner", f"{member['user_email']} now owns the organization. If you did not expect this, write to {brand.SUPPORT}.", request)
     audit(request, "org.transfer", user, org["id"], f"user:{member['user_id']}")
     return {"message": f"{member['user_email']} now owns {org['name']}."}
 

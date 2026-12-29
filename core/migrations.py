@@ -222,6 +222,42 @@ MIGRATIONS = [
         CREATE POLICY tenant ON support_messages TO quantumguard_tenant USING (ticket_id IN (SELECT id FROM support_tickets))
             WITH CHECK (ticket_id IN (SELECT id FROM support_tickets) AND NOT from_staff AND author_id = qg_user());
     """),
+    ("2026-12-30-single-sign-on", """
+        ALTER TABLE identities DROP CONSTRAINT identities_provider_check, ADD CONSTRAINT identities_provider_check CHECK (provider IN ('google', 'sso'));
+        ALTER TABLE sessions DROP CONSTRAINT sessions_how_check, ADD CONSTRAINT sessions_how_check CHECK (how IN ('password', 'google', 'demo', 'sso'));
+        CREATE TABLE sso_connections (
+            org_id        TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+            issuer        TEXT NOT NULL,
+            client_id     TEXT NOT NULL,
+            client_secret TEXT,                     -- sealed like two-step secrets
+            default_role  TEXT NOT NULL DEFAULT 'viewer' CHECK (default_role IN ('viewer', 'member', 'auditor')),
+            enabled       BOOLEAN NOT NULL DEFAULT FALSE,
+            required      BOOLEAN NOT NULL DEFAULT FALSE,
+            last_ok_at    TIMESTAMPTZ,
+            created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE sso_domains (
+            id          TEXT PRIMARY KEY,
+            org_id      TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            domain      TEXT NOT NULL,
+            token       TEXT NOT NULL,
+            verified_at TIMESTAMPTZ,
+            UNIQUE (org_id, domain)
+        );
+        CREATE UNIQUE INDEX idx_sso_domains_proven ON sso_domains (domain) WHERE verified_at IS NOT NULL;      -- one organization speaks for a domain
+        CREATE TABLE sso_logins (                   -- sign-ins on their way, ten minutes at most
+            state_hash   TEXT PRIMARY KEY,
+            browser_hash TEXT NOT NULL,
+            org_id       TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            nonce        TEXT NOT NULL,
+            verifier     TEXT NOT NULL,
+            redirect_uri TEXT NOT NULL,
+            site         TEXT NOT NULL,
+            goal         TEXT NOT NULL,
+            again        BOOLEAN NOT NULL DEFAULT FALSE,
+            expires_at   TIMESTAMPTZ NOT NULL
+        );
+    """),
 ]
 
 TENANT_ROLE = "quantumguard_tenant"

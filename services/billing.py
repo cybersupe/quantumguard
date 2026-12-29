@@ -12,7 +12,7 @@ from fastapi import Depends, HTTPException, Request
 
 import api
 from api import app, audit, db_cursor, limiter, require, system_cursor
-from core import sessions
+from core import brand, sessions
 from core.ratelimit import DAILY_SCANS
 from core.rbac import Perm, can
 from services.accounts import not_demo
@@ -83,7 +83,7 @@ def start_checkout(request: Request, ctx: dict = Depends(require(Perm.BILLING_MA
     try:
         session = api.stripe.checkout.Session.create(
             mode="subscription", line_items=[{"price": price_id(), "quantity": 1}], metadata=marks, subscription_data={"metadata": marks},
-            success_url=f"{api.FRONTEND_URL}/app/team?tab=plan&paid=1", cancel_url=f"{api.FRONTEND_URL}/app/team?tab=plan", **who)
+            success_url=f"{brand.site_for(request)}/app/team?tab=plan&paid=1", cancel_url=f"{brand.site_for(request)}/app/team?tab=plan", **who)
     except Exception as exc:
         raise api._server_error("org_checkout", exc)
     audit(request, "billing.checkout_start", user, org["id"])
@@ -99,7 +99,7 @@ def open_portal(request: Request, ctx: dict = Depends(require(Perm.BILLING_MANAG
     if not org["stripe_customer_id"]:
         raise HTTPException(status_code=404, detail="This organization has never had a paid plan.")
     try:
-        portal = api.stripe.billing_portal.Session.create(customer=org["stripe_customer_id"], return_url=f"{api.FRONTEND_URL}/app/team?tab=plan")
+        portal = api.stripe.billing_portal.Session.create(customer=org["stripe_customer_id"], return_url=f"{brand.site_for(request)}/app/team?tab=plan")
     except Exception as exc:
         raise api._server_error("org_portal", exc)
     audit(request, "billing.portal_open", user, org["id"])

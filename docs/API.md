@@ -1,6 +1,6 @@
 # API
 
-Base address: `https://quantumguard-api.onrender.com`. Written by `ops/api_docs.py` from the code; do not edit by hand.
+The base address is shown in the documentation on the site. Written by `ops/api_docs.py` from the code; do not edit by hand.
 
 Send a token as `Authorization: Bearer <token>`, or an organization key as `X-API-Key`. Keys work only for scanning. Errors look like `{"detail": "what went wrong"}`. Status 429 means that a limit was reached.
 
@@ -45,6 +45,9 @@ Send a token as `Authorization: Bearer <token>`, or an organization key as `X-AP
 | POST | `/auth/reset-password` | Set a new password with the link | Anyone | `token` `password` |
 | GET | `/auth/sessions` | Signed-in devices | Signed in |  |
 | DELETE | `/auth/sessions/{session_id}` | Sign one device out | Signed in |  |
+| GET | `/auth/sso/callback` | Where the company's server sends the browser back | Anyone | `state` `code` `error` |
+| POST | `/auth/sso/link` | Second half of the first company sign-in to an account that already exists. The person has just signed in to it. | Signed in |  |
+| POST | `/auth/sso/start` | Start a company sign-in | Anyone | `email` `next`? `again`? |
 | POST | `/auth/verify-email` | Confirm an address | Signed in | `token` |
 | GET | `/badge/{owner}/{repo}` | Score badge as SVG | Anyone |  |
 | POST | `/billing-info` | Plan, next billing date and usage for the billing page. | Signed in | `session_id`? |
@@ -76,6 +79,13 @@ Send a token as `Authorization: Bearer <token>`, or an organization key as `X-AP
 | GET | `/org/pending` | Invitations not answered yet | Organization permission `member:invite` |  |
 | DELETE | `/org/pending/{invitation_id}` | Withdraw an invitation | Organization permission `member:invite` |  |
 | GET | `/org/scans` | Scans of the organization | Organization permission `scan:read` | `limit` |
+| DELETE | `/org/sso` | Remove company sign-in | Organization permission `sso:manage` |  |
+| GET | `/org/sso` | Company sign-in settings, for the owner | Organization permission `sso:manage` |  |
+| PATCH | `/org/sso` | Turn company sign-in on, or require it | Organization permission `sso:manage` | `enabled`? `required`? |
+| POST | `/org/sso` | A changed connection is switched off until it is tried again. | Organization permission `sso:manage` | `issuer` `client_id` `client_secret`? `default_role`? |
+| POST | `/org/sso/domains` | Add an e-mail domain | Organization permission `sso:manage` | `domain` |
+| DELETE | `/org/sso/domains/{domain_id}` | Remove an e-mail domain | Organization permission `sso:manage` |  |
+| POST | `/org/sso/domains/{domain_id}/verify` | Look for the DNS record | Organization permission `sso:manage` |  |
 | GET | `/org/subscription` | Plan, limits and what is used | Organization permission `org:read` |  |
 | POST | `/org/subscription/checkout` | Start paying for the organization. Off during the beta | Organization permission `billing:manage` |  |
 | POST | `/org/subscription/portal` | Stripe's own page for cards, invoices and cancelling. Works also when nothing is on sale any more. | Organization permission `billing:manage` |  |

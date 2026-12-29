@@ -5,3 +5,4 @@ pip-audit
 pyflakes
 cyclonedx-python-lib[json-validation]
 coverage
+aiosmtpd

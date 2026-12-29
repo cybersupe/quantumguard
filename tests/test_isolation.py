@@ -17,7 +17,7 @@ from tests.test_security import make_zip, upload
 pytestmark = [needs_db, pytest.mark.usefixtures("client")]
 ROOT = Path(__file__).parent.parent
 TENANT = {"users", "scan_history", "organizations", "org_members", "org_invitations", "api_keys", "assets", "plan_tasks", "notifications", "notification_reads", "audit_log", "support_tickets", "support_messages"}
-SYSTEM = {"scan_ratings", "email_tokens", "leads", "schema_migrations", "sessions", "identities", "auth_failures", "deployment", "rate_limits"}
+SYSTEM = {"scan_ratings", "email_tokens", "leads", "schema_migrations", "sessions", "identities", "auth_failures", "deployment", "rate_limits", "sso_connections", "sso_domains", "sso_logins"}
 
 
 @contextmanager

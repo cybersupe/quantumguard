@@ -51,7 +51,7 @@ from passlib.context import CryptContext
 
 import json
 
-from core import keys as org_keys, settings, tokens
+from core import brand, keys as org_keys, settings, tokens
 from core.archive import UnsafeArchive, safe_extract
 from core.netguard import BlockedTarget, parse_github_url
 from core.ratelimit import DAILY_SCANS, client_ip, daily_quota
@@ -163,11 +163,7 @@ STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "")
 # Off during the free beta: no new checkouts. Existing subscribers can still manage and cancel.
 BILLING_ENABLED       = os.getenv("BILLING_ENABLED", "false").lower() == "true"
 STRIPE_PRO_PRICE_ID   = os.getenv("STRIPE_PRO_PRICE_ID", "")
-FRONTEND_URL          = os.getenv("FRONTEND_URL", "https://quantumguard.site")
-CORS_ORIGINS = [o.strip().rstrip("/") for o in os.getenv(
-    "CORS_ORIGINS",
-    "https://quantumguard.site,https://www.quantumguard.site,https://quantumguard-one.vercel.app",
-).split(",") if o.strip()]
+FRONTEND_URL, CORS_ORIGINS = brand.SITE, brand.SITES
 ENVIRONMENT = settings.check(CORS_ORIGINS, FRONTEND_URL)
 
 
@@ -789,7 +785,7 @@ scan_quota = limiter.shared_limit(daily_quota, scope="scans", key_func=_quota_ke
 
 app = FastAPI(
     title="QuantumGuard API",
-    description="Post-quantum cryptography vulnerability scanner — Mangsri QuantumGuard LLC",
+    description="Post-quantum cryptography vulnerability scanner",
     version="4.0.0",
     docs_url="/docs" if ENVIRONMENT == "development" else None,
     redoc_url=None,
@@ -1117,6 +1113,8 @@ def _build_top_findings(findings):
 def _session(request: Request, user: dict, how: str = "password") -> dict:
     """Start a session. Our own site gets it as a cookie its scripts cannot read; programs get a token."""
     sid = sessions.start(user["id"], request, how)
+    if how != "demo" and sessions.new_place(user["id"], sid):
+        accounts._tell(user, "New sign-in to your account", f"Your account was opened from a place and a device we have not seen before. If it was you, there is nothing to do. {accounts.NOT_YOU}", request)
     token = tokens.sign({"sub": user["id"], "sid": sid, "tv": user.get("token_version") or 0}, sessions.AUDIENCE, sessions.WHOLE)
     body = {"expires_in": int(sessions.WHOLE.total_seconds()), "idle_timeout": int(sessions.IDLE.total_seconds()),
             "user": {k: user.get(k) for k in ("id", "email", "name", "plan", "scan_count")}}
@@ -1151,6 +1149,7 @@ def register(request: Request, body: RegisterRequest, tasks: BackgroundTasks):
         raise HTTPException(status_code=400, detail=friendly_error("Password must be at least"))
     if db_get_user(email):
         raise HTTPException(status_code=409, detail=friendly_error("Email already registered"))
+    sso.refuse_other_ways(request, {"email": email})
     user = {
         "id":              str(uuid.uuid4()),
         "email":           email,
@@ -1191,7 +1190,7 @@ def get_me(current_user: dict = Depends(get_current_user)):
                  if k in current_user}
     user_data.update(email_verified=bool(current_user.get("email_verified_at")), two_step=bool(current_user.get("totp_enabled_at")),
                      password_set=current_user.get("password_set", True), is_demo=bool(current_user.get("is_demo")),
-                     email_alerts=current_user.get("email_alerts", True), email_ready=mailer.configured(), google_linked=accounts.google_linked(current_user["id"]),
+                     email_alerts=current_user.get("email_alerts", True), email_ready=mailer.configured(), google_linked=accounts.google_linked(current_user["id"]), signed_in_with=current_user["session"]["how"],
                      platform_admin=current_user["email"] in os.getenv("PLATFORM_ADMIN_EMAILS", "").lower().replace(" ", "").split(","))
     org = db_get_membership(current_user["id"])
     if org:
@@ -1229,6 +1228,7 @@ def change_password(request: Request, body: PasswordChangeRequest,
         raise HTTPException(status_code=400, detail=friendly_error("Password must be at least"))
     user = _bump_token_version(current_user, hash_password(body.new_password))
     audit(request, "auth.change_password", current_user)
+    accounts._tell(current_user, "Your password was changed", f"Your other devices were signed out. {accounts.NOT_YOU}", request)
     return _session(request, user, current_user["session"]["how"])
 
 
@@ -1455,6 +1455,7 @@ def create_api_key(request: Request, body: ApiKeyRequest, ctx: dict = Depends(re
                     (key_id, ctx["org"]["id"], body.name, prefix, key_hash, ctx["user"]["id"], body.expires_in_days))
         expires_at = cur.fetchone()["expires_at"]
     audit(request, "apikey.create", ctx["user"], ctx["org"]["id"], f"key:{key_id}")
+    accounts._tell(ctx["user"], f"A new API key for {ctx['org']['name']}", f"The key is called {body.name}. If you did not create it, revoke it on the Team page.", request)
     return {"id": key_id, "name": body.name, "api_key": key, "expires_at": expires_at,
             "message": "Copy this key now. It will not be shown again."}
 
@@ -1505,7 +1506,7 @@ def _events(org_id: str, limit: int, before: Optional[int] = None, kind: str = "
 @app.get("/")
 def root():
     return {"message": "QuantumGuard API is running!", "version": "4.0.0",
-            "company": "Mangsri QuantumGuard LLC", "website": "https://quantumguard.site",
+            "company": brand.COMPANY, "website": brand.SITE,
             "standards": ["NIST FIPS 203", "NIST FIPS 204", "NIST FIPS 205"],
             "db": "postgresql" if db_pool else "memory"}
 
@@ -1643,8 +1644,8 @@ def scan_github(request: Request, body: GitScanRequest,
                 "github_url": body.github_url, "repo": f"{owner}/{repo}", **report,
                 "meta": {"tool": "QuantumGuard v4.0.0",
                          "standards": ["NIST FIPS 203", "NIST FIPS 204", "NIST FIPS 205"],
-                         "company": "Mangsri QuantumGuard LLC",
-                         "website": "https://quantumguard.site"},
+                         "company": brand.COMPANY,
+                         "website": brand.SITE},
             }, stats), root_dir)
 
 
@@ -1686,8 +1687,8 @@ def scan_dependencies_endpoint(request: Request, body: GitScanRequest,
                 "meta": {
                     "tool":      "QuantumGuard Dependency Scanner v1.0",
                     "standards": ["NIST FIPS 203", "NIST FIPS 204", "NIST FIPS 205"],
-                    "company":   "Mangsri QuantumGuard LLC",
-                    "website":   "https://quantumguard.site",
+                    "company":   brand.COMPANY,
+                    "website":   brand.SITE,
                 },
             }, stats)
 
@@ -1748,7 +1749,7 @@ def unified_risk(request: Request, body: UnifiedRiskRequest,
             "finding_summary": {"total": len(findings), "severity_summary": report["severity_summary"]},
             "top_findings":    report["top_findings"],
             "meta": {"tool": "QuantumGuard Unified Risk Engine v4.0.0",
-                     "company": "Mangsri QuantumGuard LLC"},
+                     "company": brand.COMPANY},
         }, stats)
 
 
@@ -1886,8 +1887,8 @@ def create_checkout_session(request: Request, body: BillingBody, account: dict =
             payment_method_types=["card"],
             line_items=[{"price": STRIPE_PRO_PRICE_ID, "quantity": 1}],
             mode="subscription",
-            success_url=f"{FRONTEND_URL}?checkout=success&session_id={{CHECKOUT_SESSION_ID}}",
-            cancel_url=f"{FRONTEND_URL}?checkout=cancel",
+            success_url=f"{brand.site_for(request)}?checkout=success&session_id={{CHECKOUT_SESSION_ID}}",
+            cancel_url=f"{brand.site_for(request)}?checkout=cancel",
             customer_email=account["email"] or None,
             metadata={"user_id": account["id"]},
             subscription_data={"metadata": {"user_id": account["id"]}},
@@ -1967,7 +1968,7 @@ def customer_portal(request: Request, body: BillingBody, account: dict = Depends
         customer_id = _customer_id(account)
         if not _owned_subscriptions(account, customer_id):
             raise HTTPException(status_code=404, detail="No billing record found")
-        portal = stripe.billing_portal.Session.create(customer=customer_id, return_url=FRONTEND_URL)
+        portal = stripe.billing_portal.Session.create(customer=customer_id, return_url=brand.site_for(request))
     except HTTPException:
         raise
     except Exception as exc:
@@ -2036,6 +2037,6 @@ def ratings_summary(request: Request):
 # Imported last: they add their endpoints to `app` and use the helpers defined above.
 
 from core import mailer, sessions  # noqa: E402
-from services import accounts, assets, billing, business, plan, risk, scans, support  # noqa: E402,F401
+from services import accounts, assets, billing, business, plan, risk, scans, sso, support  # noqa: E402,F401
 
 app.add_exception_handler(sessions.Reauth, _ask_again)

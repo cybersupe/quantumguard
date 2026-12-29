@@ -37,7 +37,8 @@ function ConfirmIdentity({ me }) {
       {me.two_step && <Field label="Code from your authenticator app" autoComplete="one-time-code" required minLength={6} value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />}
       <Outcome of={act} /><div className="row">{me.password_set && <button className="btn" disabled={act.busy}>Confirm</button>}
         {me.google_linked && <button type="button" className={`btn ${me.password_set ? "plain" : ""}`} disabled={act.busy} onClick={() => send(async () => (await import("./google.js")).googleConfirm(form.code))}>Confirm with Google</button>}
-        <button type="button" className="btn plain" onClick={() => box.current.close()}>Cancel</button></div></form></dialog>);
+        {me.signed_in_with === "sso" && <button type="button" className={`btn ${me.password_set ? "plain" : ""}`} disabled={act.busy} onClick={() => act.run(async () => { window.location.assign((await call("/auth/sso/start", { method: "POST", body: { email: me.email, again: true, next: window.location.pathname + window.location.search } })).url); return {}; })}>Confirm with company sign-in</button>}
+        <button type="button" className="btn plain" onClick={() => box.current.close()}>Cancel</button></div>{me.signed_in_with === "sso" && <p className="hint">After that you come back to this page. Then start the step again.</p>}</form></dialog>);
 }
 
 // ── Loading data ─────────────────────────────────────────────

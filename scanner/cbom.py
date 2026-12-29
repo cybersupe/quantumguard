@@ -9,6 +9,9 @@ import datetime
 import uuid
 from typing import Any, Dict, List, Optional
 
+from core import brand
+
+
 # vulnerability -> (name, primitive, functions, NIST quantum security category, status, replacement)
 _AFTER_2030 = "deprecated after 2030, disallowed after 2035 (NIST IR 8547)"
 ALGORITHMS = {
@@ -111,7 +114,7 @@ def generate_cbom(findings: list, repo: str = "", score: int = 0, readiness: Opt
 
     vulnerabilities = [{
         "bom-ref": f"finding-{index}", "id": f.get("vulnerability", "UNKNOWN"),
-        "source": {"name": "QuantumGuard", "url": "https://quantumguard.site"},
+        "source": {"name": "QuantumGuard", "url": brand.SITE},
         "ratings": [{"severity": f.get("severity", "MEDIUM").lower(), "method": "other"}],
         "description": f.get("risk_explanation", ""),
         "recommendation": f.get("recommended_fix") or f.get("replacement") or "",
@@ -127,7 +130,7 @@ def generate_cbom(findings: list, repo: str = "", score: int = 0, readiness: Opt
         "metadata": {
             "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "tools": {"components": [{"type": "application", "name": "QuantumGuard", "version": "4.0.0",
-                                      "supplier": {"name": "Mangsri QuantumGuard LLC"}}]},
+                                      "supplier": {"name": brand.COMPANY}}]},
             "component": {"type": "application", "name": repo or "scanned-repository", "bom-ref": app_ref},
             "properties": [_prop("quantumguard:score", score), _prop("quantumguard:total_findings", len(findings)),
                            _prop("quantumguard:complete", "unknown" if coverage is None else "yes" if coverage.get("complete") else "no"),

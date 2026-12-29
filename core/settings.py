@@ -6,8 +6,9 @@ adds its own: nothing in it may point at production.
 
 import os
 
+from core import brand
+
 ENVIRONMENTS = ("production", "staging", "development", "test")
-PRODUCTION_SITES = ("https://quantumguard.site", "https://www.quantumguard.site", "https://quantumguard-one.vercel.app")
 
 
 class UnsafeSettings(RuntimeError):
@@ -32,7 +33,7 @@ def check(origins: list, site: str) -> str:
     if name == "staging":
         if not os.getenv("CORS_ORIGINS") or not os.getenv("FRONTEND_URL"):
             raise UnsafeSettings("Staging must set its own CORS_ORIGINS and FRONTEND_URL")
-        if {*origins, site.rstrip("/")} & {*PRODUCTION_SITES}:
+        if {*origins, site.rstrip("/")} & {*brand.LIVE_SITES}:
             raise UnsafeSettings("Staging must not accept the production site")
         if "_live_" in os.getenv("STRIPE_SECRET_KEY", "") or os.getenv("ZOHO_REFRESH_TOKEN"):
             raise UnsafeSettings("Staging must not hold live payment or e-mail credentials")
