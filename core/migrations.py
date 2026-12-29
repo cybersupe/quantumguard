@@ -258,17 +258,30 @@ MIGRATIONS = [
             expires_at   TIMESTAMPTZ NOT NULL
         );
     """),
+    ("2026-12-30-report-mails", """
+        CREATE TABLE report_mails (                 -- who wants the risk report by e-mail
+            org_id  TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            every   TEXT NOT NULL CHECK (every IN ('week', 'month')),
+            next_at TIMESTAMPTZ NOT NULL,
+            PRIMARY KEY (org_id, user_id)
+        );
+    """),
+    ("2026-12-30-report-mails-isolation", """
+        ALTER TABLE report_mails ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY tenant ON report_mails TO quantumguard_tenant USING (user_id = qg_user() AND org_id IN (SELECT qg_orgs()));
+    """),
 ]
 
 TENANT_ROLE = "quantumguard_tenant"
-NEEDS_ROLE = {"2026-12-28-tenant-isolation", "2026-12-29-support-isolation"}
+NEEDS_ROLE = {"2026-12-28-tenant-isolation", "2026-12-29-support-isolation", "2026-12-30-report-mails-isolation"}
 # What requests may touch at all. Everything else (sessions, identities, tokens, leads...) is out of their reach.
 GRANTS = f"""
     GRANT USAGE ON SCHEMA public TO {TENANT_ROLE};
     GRANT SELECT (id, email, name, plan, scan_count, created_at) ON users TO {TENANT_ROLE};
     GRANT SELECT, UPDATE ON organizations TO {TENANT_ROLE};
     GRANT SELECT ON audit_log TO {TENANT_ROLE};
-    GRANT SELECT, INSERT, UPDATE, DELETE ON scan_history, org_members, org_invitations, api_keys, assets, plan_tasks, notifications, notification_reads, support_tickets, support_messages TO {TENANT_ROLE};
+    GRANT SELECT, INSERT, UPDATE, DELETE ON scan_history, org_members, org_invitations, api_keys, assets, plan_tasks, notifications, notification_reads, support_tickets, support_messages, report_mails TO {TENANT_ROLE};
     GRANT USAGE ON SEQUENCE notifications_id_seq TO {TENANT_ROLE};
 """
 

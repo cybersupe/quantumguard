@@ -20,5 +20,5 @@ For an engineering lead or security buyer, once 4.0 is online. Open the site ten
 
 - That a high score means quantum-safe, or that a report proves compliance.
 - That we have certifications, an uptime promise, partners or customers that we do not have.
-- That there is single sign-on, or a ready-made GitHub, Jira or Slack integration.
+- That company sign-in was tried with a particular provider, or that there is SAML, SCIM, or a Jira or Slack integration.
 - That a contractor rule already binds their company. Check the current state first.

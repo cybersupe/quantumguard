@@ -1164,7 +1164,7 @@ def register(request: Request, body: RegisterRequest, tasks: BackgroundTasks):
     except psycopg2.errors.UniqueViolation:
         raise HTTPException(status_code=409, detail=friendly_error("Email already registered"))
     audit(request, "auth.register", user)
-    tasks.add_task(accounts.send_verification, user)
+    tasks.add_task(accounts.send_verification, user, brand.site_for(request))
     return _session(request, user)
 
 

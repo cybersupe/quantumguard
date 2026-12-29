@@ -9,17 +9,17 @@ Updated December 29, 2026. "Working" means built and covered by automatic tests.
 | Scanning | Code in 8 languages, dependencies, TLS, CBOM export | Working | Go, Rust, C and C++ use simple text rules, so more is missed |
 | Scanning | Private repositories | Partly | Works with a token for one scan. No scheduled checks |
 | Inventory | Algorithms, assets with proof of control, scheduled checks, alerts | Working | No keys from cloud services or hardware |
-| Reporting | Scan report, comparison, risk report, CSV, and PDF by printing | Working | No scheduled report by e-mail |
+| Reporting | Scan report, comparison, risk report, CSV, PDF by printing, weekly or monthly report by e-mail | Working | |
 | Migration | Plan, owners, dates, accepted risks with a review date | Working | No link to Jira or other tools |
 | Accounts | Password, Google, two-step sign-in, sessions | Working | Google sign-in was not tried against the live Firebase project |
-| Accounts | Company single sign-on | Missing | |
+| Accounts | Company single sign-on (OpenID Connect) | Working | Tested with a local provider, not with Entra ID, Okta or Google. No SAML and no automatic removal of leavers (SCIM) |
 | Organization | Five roles, invitations, API keys, separate data, audit log with export | Working | One organization for each person |
 | Support | Requests and answers in the dashboard | Working | No promised reply time |
 | Subscription | Usage, limits, Team plan through Stripe | Partly | Tested with a stand-in, not with Stripe itself. No price is set |
-| E-mail | Confirmation, reset, alerts, support | Partly | Zoho is not set up, so nothing is sent |
+| E-mail | Confirmation, reset, security messages, alerts, reports, support | Partly | Delivered to a real local mail server. Zoho is not set up, so nothing is sent yet |
 | Operations | Status page | Partly | Shows only the present. No uptime history |
-| Integrations | API and an example for CI | Working | No ready-made GitHub action |
-| Academy | Separate product | Missing here | The page says it is not open |
+| Integrations | API and a GitHub action | Working | The action was run locally as GitHub runs it, not on GitHub |
+| Academy | Separate product | Partly | Built and tested in its own repository, not online. No Telugu lessons |
 
 ## Order of work
 
@@ -33,8 +33,8 @@ Updated December 29, 2026. "Working" means built and covered by automatic tests.
 | 6 | P1 | Buy, change and cancel a plan in Stripe's test mode. Then set a price | Founder, developer | 2 days | Every step seen in the test account |
 | 7 | P1 | Outside penetration test | Outside firm | | Findings fixed |
 | 8 | P1 | Real parsing for Go, then Rust, C and C++ | Security engineer | 15 days | Better first-try results on an outside test set |
-| 9 | P2 | GitHub action that comments on pull requests | Developer | 5 days | It works on a test repository |
-| 10 | P2 | Single sign-on (OIDC) | Developer | 8 days | Works with one provider |
+| 9 | P2 | Try the GitHub action on a test repository after the release | Developer | 1 day | It marks lines in a pull request |
+| 10 | P2 | Try company sign-in with real Entra ID, Okta and Google tenants | Developer | 2 days | Each one works, with written steps |
 | 11 | P2 | Scans in a background queue, and scheduled checks of private repositories | Developer | 8 days | A large repository finishes, and progress is shown |
 | 12 | P2 | Error tracking and uptime history | Developer | 3 days | The status page shows real history |
 | 13 | P2 | Label 200 findings from real open projects | Security engineer | 5 days | Published figures that others can repeat |

@@ -115,3 +115,40 @@ def test_an_untrusted_mail_server_gets_nothing(server, post, monkeypatch):
     assert mailer.send("a@example.com", "Wrong password", ["x"]) is False
     assert [m["subject"] for m in server.mail if m["to"] == ["a@example.com"]] == ["Trusted"]
     assert mailer.send("a@example.com\r\nBcc: b@example.com", "x", ["x"]) is False
+
+
+def test_links_lead_back_to_the_same_site_but_only_to_ours(client, person, post, server, monkeypatch):
+    monkeypatch.setattr(brand, "SITES", ["https://new.example", brand.SITE])
+    p = person("moving")
+    for origin, wanted in (("https://new.example", "https://new.example"), ("https://evil.example", brand.SITE)):
+        server.mail.clear()
+        client.post("/auth/forgot-password", json={"email": p.email}, headers={"Origin": origin})
+        assert f"{wanted}/reset-password#token=" in post(p.email, "Choose a new password")["text"]
+
+
+def test_the_risk_report_by_mail(client, org, post, server):
+    from services import risk
+    from tests.test_security import make_zip, upload
+    viewer, owner = org["viewer"], org["owner"]
+    upload(client, make_zip({"a.py": "import hashlib\nhashlib.md5(b'x')\n"}), headers=org["member"].headers)
+    assert viewer.call("GET", "/risk-report").json()["mail"] == {"possible": True, "every": "never"}
+    assert viewer.call("POST", "/risk-report/mail", json={"every": "hour"}).status_code == 422
+    assert viewer.call("POST", "/risk-report/mail", json={"every": "week"}).status_code == 200 and owner.call("POST", "/risk-report/mail", json={"every": "month"}).status_code == 200
+    server.mail.clear()
+    assert risk.send_due() == 0 and not server.mail                  # the first one comes after a week
+
+    def due():
+        with api.system_cursor() as cur:
+            cur.execute("UPDATE report_mails SET next_at = NOW() - INTERVAL '1 minute' WHERE org_id = (SELECT id FROM organizations WHERE owner_id = %s)", (owner.id,))
+    due()
+    assert risk.send_due() == 2 and risk.send_due() == 0
+    text = post(viewer.email, "Risk report for Acme")["text"]
+    assert "To fix now: 1. To replace by the end of 2030: 0." in text and "/app/report" in text
+    # Someone who left gets nothing more
+    assert owner.call("DELETE", f"/org/member/{viewer.email}").status_code == 200
+    due(), server.mail.clear()
+    risk.send_due()
+    assert [m["to"] for m in server.mail] == [[owner.email]]
+    assert owner.call("POST", "/risk-report/mail", json={"every": "never"}).status_code == 200
+    due(), server.mail.clear()
+    assert risk.send_due() == 0 and not server.mail

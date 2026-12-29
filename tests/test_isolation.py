@@ -16,7 +16,7 @@ from tests.test_security import make_zip, upload
 
 pytestmark = [needs_db, pytest.mark.usefixtures("client")]
 ROOT = Path(__file__).parent.parent
-TENANT = {"users", "scan_history", "organizations", "org_members", "org_invitations", "api_keys", "assets", "plan_tasks", "notifications", "notification_reads", "audit_log", "support_tickets", "support_messages"}
+TENANT = {"users", "scan_history", "organizations", "org_members", "org_invitations", "api_keys", "assets", "plan_tasks", "notifications", "notification_reads", "audit_log", "support_tickets", "support_messages", "report_mails"}
 SYSTEM = {"scan_ratings", "email_tokens", "leads", "schema_migrations", "sessions", "identities", "auth_failures", "deployment", "rate_limits", "sso_connections", "sso_domains", "sso_logins"}
 
 
@@ -46,6 +46,7 @@ def two_orgs(client, person):
             cur.execute("INSERT INTO notifications (org_id, kind, title) VALUES (%s, 'tls', 't')", (org,))
             cur.execute("INSERT INTO notification_reads (user_id) VALUES (%s)", (p.id,))
             cur.execute("INSERT INTO support_tickets (id, org_id, user_id, subject, category, shared) VALUES (%s, %s, %s, 's', 'question', TRUE)", (org, org, p.id))
+            cur.execute("INSERT INTO report_mails (org_id, user_id, every, next_at) VALUES (%s, %s, 'week', NOW() + INTERVAL '9 days')", (org, p.id))
             cur.execute("INSERT INTO support_messages (id, ticket_id, author_id, body) VALUES (%s, %s, %s, 'private words')", (org, org, p.id))
         p.org = org
         out.append(p)
@@ -85,7 +86,7 @@ def test_a_query_without_a_filter_shows_only_your_own_organization(two_orgs):
     with request_of(key_org=rival.org):
         assert {r["target"] for r in rows("scan_history")} == {"Rival"}
     with request_of():                                         # a request from nobody
-        assert not any(rows(t, "id") for t in TENANT - {"notification_reads"})
+        assert not any(rows(t, "1") for t in TENANT - {"notification_reads"})
 
 
 def test_nobody_can_change_or_plant_rows_elsewhere(two_orgs):

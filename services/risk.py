@@ -3,20 +3,91 @@
 import datetime
 from collections import Counter
 
-from fastapi import Depends
+from fastapi import Depends, HTTPException, Request
+from pydantic import BaseModel, Field
 
-from api import app, db_cursor, require
+from api import app, db_cursor, limiter, require, system_cursor
+from core import mailer
 from core.rbac import Perm
+from services import accounts
 from services.scans import _real
 from services.store import QUANTUM, complete
 
 DAYS = 90
 
 
+class Mail(BaseModel):
+    every: str = Field(pattern="^(never|week|month)$")
+
+
 @app.get("/risk-report", tags=["Reports"])
 def risk_report(ctx: dict = Depends(require(Perm.SCAN_READ))):
-    org, today = ctx["org"], datetime.datetime.now(datetime.timezone.utc).date()
     with db_cursor() as cur:
+        cur.execute("SELECT every FROM report_mails WHERE org_id = %s AND user_id = %s", (ctx["org"]["id"], ctx["user"]["id"]))
+        row = cur.fetchone()
+    can = mailer.configured() and bool(ctx["user"].get("email_verified_at")) and not ctx["user"].get("is_demo")
+    return {**build(ctx["org"]), "mail": {"possible": can, "every": row["every"] if row else "never"}}
+
+
+@app.post("/risk-report/mail", tags=["Reports"])
+@limiter.limit("30/hour")
+def set_mail(request: Request, body: Mail, ctx: dict = Depends(require(Perm.SCAN_READ))):
+    org, user = ctx["org"], ctx["user"]
+    accounts.not_demo(user), accounts.need_verified(user)
+    if body.every != "never" and not mailer.configured():
+        raise HTTPException(status_code=503, detail="We cannot send e-mail yet.")
+    with db_cursor() as cur:
+        if body.every == "never":
+            cur.execute("DELETE FROM report_mails WHERE org_id = %s AND user_id = %s", (org["id"], user["id"]))
+        else:
+            cur.execute("""INSERT INTO report_mails (org_id, user_id, every, next_at) VALUES (%s, %s, %s, NOW() + ('1 ' || %s)::interval)
+                           ON CONFLICT (org_id, user_id) DO UPDATE SET every = EXCLUDED.every, next_at = EXCLUDED.next_at""", (org["id"], user["id"], body.every, body.every))
+    return {"message": "You will not get this report by e-mail." if body.every == "never" else f"The first report comes in one {body.every}."}
+
+
+def _lines(d: dict) -> list[str]:
+    t, many = d["totals"], lambda n, one: f"{n} {one}{'' if n == 1 else 's'}"
+    out = [f"Newest scans of {many(t['projects'], 'project')} and {many(t['domains'], 'domain')}.", f"To fix now: {t['weak']}. To replace by the end of 2030: {t['quantum']}."]
+    for p in d["projects"]:
+        if p["before"] and (p["weak"], p["quantum"]) != (p["before"]["weak"], p["before"]["quantum"]) and len(out) < 12:
+            out.append(f"{p['target']}: to fix now {p['before']['weak']} before, {p['weak']} today. To replace later {p['before']['quantum']} before, {p['quantum']} today.")
+    partly = sum(not p["complete"] for p in d["projects"])
+    if partly:
+        out.append(f"{many(partly, 'project')} could not be read completely, so there may be more.")
+    if d["tasks"]["overdue"]:
+        out.append(f"{many(len(d['tasks']['overdue']), 'task')} overdue.")
+    review = sum(a["review_now"] for a in d["accepted"])
+    if review:
+        out.append(f"{many(review, 'accepted risk')} to review again.")
+    return [*out, "This is not a security audit. To stop these messages, choose \"Never\" on the Report page."]
+
+
+def send_due(limit: int = 20) -> int:
+    """Mail the reports that are due. Safe on several servers. Whoever left the organization gets nothing."""
+    sent = 0
+    while mailer.configured() and sent < limit:
+        with system_cursor() as cur:
+            cur.execute("""UPDATE report_mails SET next_at = NOW() + ('1 ' || every)::interval
+                           WHERE (org_id, user_id) = (SELECT org_id, user_id FROM report_mails WHERE next_at <= NOW() ORDER BY next_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""")
+            row = cur.fetchone()
+            if not row:
+                break
+            cur.execute("""SELECT o.id, o.name, u.email FROM organizations o JOIN users u ON u.id = %s AND u.email_verified_at IS NOT NULL AND NOT u.is_demo
+                           WHERE o.id = %s AND (o.owner_id = u.id OR EXISTS (SELECT 1 FROM org_members m WHERE m.org_id = o.id AND m.user_id = u.id))""", (row["user_id"], row["org_id"]))
+            who = cur.fetchone()
+            if not who:
+                cur.execute("DELETE FROM report_mails WHERE org_id = %s AND user_id = %s", (row["org_id"], row["user_id"]))
+                continue
+        report = build(dict(who), system_cursor)
+        if report["projects"] or report["domains"]:
+            mailer.send(who["email"], f"Risk report for {who['name']}", _lines(report), ("Open the report", f"{mailer.SITE}/app/report"))
+        sent += 1
+    return sent
+
+
+def build(org: dict, cursor=db_cursor) -> dict:
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    with cursor() as cur:
         cur.execute("""SELECT DISTINCT ON (target_key) id, target, target_key, score, created_at, report FROM scan_history
                        WHERE org_id = %s AND report IS NOT NULL ORDER BY target_key, created_at DESC LIMIT 500""", (org["id"],))
         newest = [dict(r) for r in cur.fetchall()]

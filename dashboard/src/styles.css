@@ -114,3 +114,4 @@ dialog { border: 0; border-radius: 16px; padding: 1.75rem; max-width: 460px; wid
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .busy { animation: none; background: var(--cobalt); } }
 @media print { .appbar, .noprint { display: none !important; } .main { padding: 0; max-width: none; } * { print-color-adjust: exact; -webkit-print-color-adjust: exact; } .table tr { break-inside: avoid; } section { break-inside: auto; } }
+.inline { display: inline-flex; align-items: center; gap: .6rem; margin: 0; } .inline select { width: auto; }

@@ -100,6 +100,7 @@ Send a token as `Authorization: Bearer <token>`, or an organization key as `X-AP
 | GET | `/ratings/summary` | Average rating | Anyone |  |
 | POST | `/refresh-plan` | Confirm the plan with Stripe after checkout, without waiting for the webhook. | Signed in | `session_id`? |
 | GET | `/risk-report` | The risk report of the organization | Organization permission `scan:read` |  |
+| POST | `/risk-report/mail` | Get the risk report by e-mail every week or month, or never | Organization permission `scan:read` | `every` |
 | POST | `/scan` | Scan a directory on the server (self-hosted installs only). | Only on your own server, with `LOCAL_SCAN_ROOT` | `directory` |
 | POST | `/scan-dependencies` | Flag quantum-vulnerable libraries in package manifests, plus a code scan. | Anyone. Token or `X-API-Key` raises the limit | `github_url` `github_token`? |
 | POST | `/scan-github` | Scan a GitHub repository | Anyone. Token or `X-API-Key` raises the limit | `github_url` `github_token`? |

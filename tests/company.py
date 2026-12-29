@@ -47,6 +47,9 @@ class Company:
                 self.answer({}, 404)
 
             def do_POST(self):
+                if self.path == "/person":              # the browser test says who works here
+                    company.person = {"email_verified": True, **json.loads(self.rfile.read(int(self.headers["Content-Length"])))}
+                    return self.answer({})
                 form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()).items()}
                 company.seen.append(form)
                 if company.basic:

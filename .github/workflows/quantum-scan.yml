@@ -124,7 +124,7 @@ jobs:
         with: {node-version: "${{ env.NODE_VERSION }}"}
       - name: Build the site against a local API
         run: |
-          pip install -r requirements.txt playwright
+          pip install -r requirements.txt playwright aiosmtpd
           (cd dashboard && npm ci && VITE_API_URL=http://127.0.0.1:8099 npm run build)
           npm install --prefix /tmp/axe axe-core
       - name: Run the journeys
@@ -149,6 +149,9 @@ jobs:
           sleep 8
           python tests/e2e/navigation.py /tmp/shots
           python tests/e2e/commercial.py /tmp/shots
+          # Old and new domain at once, real mail delivery and company sign-in
+          pkill -f "uvicorn api:app"; pkill -f e2e/serve.py; sleep 2
+          sh tests/e2e/corporate.sh /tmp/shots
       - name: Back up that database and prove the copy
         run: |
           pg() { docker run --rm --network host -v "$PWD:/w" -w /w "$@"; }

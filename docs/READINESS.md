@@ -2,7 +2,22 @@
 
 December 28, 2026. **Verdict: waiting for independent verification of the fixes in AUDIT-FIXES.md. Do not release before that. It is not ready for paying customers.**
 
-## Test evidence
+## Newer evidence: branch `v4/platform-ready`, December 29, 2026
+
+| Check | Result |
+|---|---|
+| Backend: unit, integration, security, tenant separation | 429 passed |
+| Site unit tests | 16 passed |
+| Browser: every page and the full journey | 220 checks, 0 problems |
+| Browser: Back, Forward, Refresh | 227 checks, 0 problems |
+| Browser: every control pressed | 335 checks, 160 controls, 0 problems |
+| Browser: support, risks, plan | 35 checks, 0 problems |
+| Browser: two domains at once, e-mail through a real local mail server, company sign-in with a local OpenID Connect server | 29 checks, 0 problems |
+| Academy, in its own repository | 32 passed |
+
+Not tested: Zoho itself, delivery to Gmail or Outlook, Microsoft Entra ID, Okta, Google Workspace, the live Firebase project, Stripe, and the GitHub action on GitHub.
+
+## Earlier evidence
 
 Run on December 28, 2026 on branch `v4/audit-fixes`, on a Linux test machine with PostgreSQL 16.
 
@@ -63,5 +78,5 @@ Without Zoho, only people who sign in with Google can use organizations, because
 | Go, Rust, C and C++ use text rules line by line | Wrong and missed findings | Confidence levels; roadmap 8 |
 | 36% of the Semgrep set was missed on the first try | A clean report is not proof | Said on every report |
 | A lost phone and lost recovery codes need manual help | Slow for the user | Check identity, then clear `totp_enabled_at`, `totp_secret` and `mfa_password_hash` together, moving that hash back to `hashed_password` |
-| No single sign-on | Larger firms may require it | Roadmap 10 |
+| Company sign-in was tried only with a test provider. No SAML or SCIM | A customer's provider may need a change | Roadmap 10 |
 | Scans run inside the web request | Very large repositories time out | Size limits; roadmap 11 |

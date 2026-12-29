@@ -19,6 +19,7 @@ Nothing here has been done yet. The founder approves each release. Allow about a
 |---|---|---|
 | `ENVIRONMENT` | `production`, or not set | Any other word than `production`, `staging`, `development` or `test` stops the start |
 | `FRONTEND_URL` | `https://quantumguard.site` | Links in e-mails use the default, which is the same |
+| `PUBLIC_API_URLS` | `https://api.quantumguard.site` | Default. Company sign-in fails if it is wrong |
 | `FIREBASE_PROJECT_ID` | Project ID from the Firebase console | Google sign-in fails, and without Zoho nobody can use organizations |
 | `PLATFORM_ADMIN_EMAILS` | Your sign-in address | Nobody can open Administration, and the site refuses support requests |
 | `SALES_EMAIL` | Where demo requests go | Requests are stored but not e-mailed |
@@ -31,7 +32,7 @@ Keep `DATABASE_URL`, `JWT_SECRET_KEY` and the Stripe values as they are. To chan
 
 Remove `API_KEY` if it is still there. Its old value is public in the Git history.
 
-On Vercel, set nothing. `REACT_APP_API_URL` must stay deleted. Check that Root Directory is `dashboard`. Framework, output folder and security headers come from `dashboard/vercel.mjs`. There must be no `vercel.json` beside it.
+For another domain, see DOMAIN-MOVE.md. On Vercel, set nothing for the present one. `REACT_APP_API_URL` must stay deleted. Check that Root Directory is `dashboard`. Framework, output folder and security headers come from `dashboard/vercel.mjs`. There must be no `vercel.json` beside it.
 
 ## Zoho e-mail
 
@@ -52,6 +53,8 @@ Do this yourself, because it creates secrets. Never paste them into a chat or a 
 6. Enter `ZOHO_CLIENT_ID`, `ZOHO_CLIENT_SECRET`, `ZOHO_REFRESH_TOKEN`, `ZOHO_ACCOUNT_ID` and `MAIL_FROM` in Render.
 
 If your Zoho address ends in `.in` or `.eu`, use that ending in every address above and set `ZOHO_DOMAIN`, for example `zoho.in`.
+
+Then run `python ops/send_test_mail.py you@example.com` with the same settings. If the host allows port 465, `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD` and `MAIL_FROM` work too.
 
 Sending limits depend on your Zoho plan. Zoho Mail is meant for people's own mail, so move to a transactional e-mail service before you send hundreds of messages a day.
 

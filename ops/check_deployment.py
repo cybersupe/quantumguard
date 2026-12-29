@@ -4,11 +4,16 @@
 """
 
 import json
+import os
 import re
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 from urllib.parse import urlsplit
+
+sys.path.insert(0, str(Path(__file__).parent))
+from domain_plan import OLD, registered  # noqa: E402
 
 
 def fetch(url: str, method: str = "GET", headers: dict | None = None):
@@ -21,9 +26,9 @@ def fetch(url: str, method: str = "GET", headers: dict | None = None):
 
 
 def same_site(a: str, b: str) -> bool:
-    """Browsers send our cookie only between names under one registered domain. Enough for two-part domains like ours."""
+    """Browsers send our cookie only between names under one registered domain."""
     a, b = urlsplit(a).hostname or "", urlsplit(b).hostname or ""
-    return a == b or a.split(".")[-2:] == b.split(".")[-2:] and a.split(".")[-2:] not in (["onrender", "com"], ["vercel", "app"])
+    return a == b or registered(a) == registered(b) and registered(a) not in ("onrender.com", "vercel.app", "pages.dev")
 
 
 def check(site: str, api: str, environment: str) -> list[tuple[str, bool]]:
@@ -31,8 +36,9 @@ def check(site: str, api: str, environment: str) -> list[tuple[str, bool]]:
     _, headers, page = fetch(site + "/")
     policy = headers.get("Content-Security-Policy", "")
     connect = (re.search(r"connect-src ([^;]*)", policy) or ["", ""])[1].split()
-    other = {"production": "https://api-staging.quantumguard.site"}.get(environment, "https://api.quantumguard.site")
-    results += [("the site answers", bool(page)), ("its security policy allows this API", api in connect), ("and not the other environment's API", other not in connect),
+    # Extra addresses that must not be there: production's for a test site, staging's for the real one
+    others = [f"https://api-staging.{registered(urlsplit(api).hostname or '')}"] if environment == "production" else [f"https://{OLD['api']}", *os.getenv("LIVE_APIS", "").split()]
+    results += [("the site answers", bool(page)), ("its security policy allows this API", api in connect), ("and not the other environment's API", not set(others) & set(connect)),
                 ("scripts from pages are not allowed inline", "unsafe" not in (re.search(r"script-src ([^;]*)", policy) or ["", ""])[1]), ("it cannot be framed", "frame-ancestors 'none'" in policy)]
     status, headers, text = fetch(api + "/health")
     health = json.loads(text) if status == 200 else {}

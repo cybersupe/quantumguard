@@ -84,18 +84,18 @@ def _use_token(cur, token: str, purpose: str) -> str:
 
 
 # The token travels in the fragment (#), which browsers do not send to servers or in Referer headers.
-def send_verification(user: dict) -> bool:
+def send_verification(user: dict, site: str = "") -> bool:
     if api.db_pool is None or not mailer.configured():
         return False
-    link = f"{mailer.SITE}/verify-email#token={_new_token(user['id'], 'verify')}"
+    link = f"{site or mailer.SITE}/verify-email#token={_new_token(user['id'], 'verify')}"
     return mailer.send(user["email"], "Confirm your e-mail address",
                        ["Confirm this address to join an organization and turn on monitoring.",
                         "The link works for 48 hours. If you did not create an account, ignore this message."],
                        ("Confirm address", link))
 
 
-def _send_reset(user: dict) -> None:
-    link = f"{mailer.SITE}/reset-password#token={_new_token(user['id'], 'reset')}"
+def _send_reset(user: dict, site: str = "") -> None:
+    link = f"{site or mailer.SITE}/reset-password#token={_new_token(user['id'], 'reset')}"
     mailer.send(user["email"], "Choose a new password",
                 ["Someone asked to reset the password for this address. The link works for one hour.",
                  "If it was not you, ignore this message. Your password has not changed."], ("Choose a new password", link))
@@ -171,7 +171,7 @@ def resend_verification(request: Request, user: dict = Depends(get_current_user)
     need_db()
     if user.get("email_verified_at"):
         return {"message": "Your e-mail address is already confirmed."}
-    if not send_verification(user):
+    if not send_verification(user, brand.site_for(request)):
         raise HTTPException(status_code=503, detail="We cannot send e-mail right now. Please try again later.")
     return {"message": f"We sent a link to {user['email']}."}
 
@@ -184,7 +184,7 @@ def forgot_password(request: Request, body: ForgotBody, tasks: BackgroundTasks):
         raise HTTPException(status_code=503, detail=f"We cannot send e-mail yet, so passwords cannot be reset online. Write to {brand.SUPPORT}.")
     user = api.db_get_user(body.email.lower().strip())
     if user and not user.get("is_demo"):
-        tasks.add_task(_send_reset, user)      # after the answer, so timing reveals nothing
+        tasks.add_task(_send_reset, user, brand.site_for(request))      # after the answer, so timing reveals nothing
     audit(request, "auth.reset_requested", user)
     return {"message": "If that address has an account, we have sent it a link."}
 

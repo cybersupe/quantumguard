@@ -1,0 +1,31 @@
+name: QuantumGuard scan
+description: Finds weak cryptography, and cryptography that quantum computers could break, in this repository
+branding: {icon: shield, color: blue}
+inputs:
+  api-key:
+    description: An organization API key from the Team page. Store it as a repository secret. Without it the free daily limit applies and nothing is saved
+    default: ""
+  api-url:
+    description: The address of the QuantumGuard API
+    default: https://api.quantumguard.site
+  fail-on:
+    description: "When the step fails: weak (broken today, such as MD5), quantum (also RSA and elliptic curves), or never"
+    default: weak
+  path:
+    description: Folder to scan
+    default: "."
+outputs:
+  score: {description: Score from 0 to 100, value: "${{ steps.scan.outputs.score }}"}
+  weak: {description: Findings to fix now, value: "${{ steps.scan.outputs.weak }}"}
+  quantum: {description: Findings to replace by the end of 2030, value: "${{ steps.scan.outputs.quantum }}"}
+runs:
+  using: composite
+  steps:
+    - id: scan
+      shell: bash
+      env:
+        QG_API_KEY: ${{ inputs.api-key }}
+        QG_API_URL: ${{ inputs.api-url }}
+        QG_FAIL_ON: ${{ inputs.fail-on }}
+        QG_PATH: ${{ inputs.path }}
+      run: python3 "$GITHUB_ACTION_PATH/ops/ci_scan.py"

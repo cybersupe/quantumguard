@@ -19,6 +19,12 @@
 - Plan and usage for each organization, and buying a Team plan through Stripe. Off until a price is set.
 - The audit log can be filtered and downloaded. A status page checks the service from the visitor's browser.
 
+- Company sign-in with OpenID Connect. The owner proves the e-mail domain, and can require it for everyone else.
+- Security messages: new password, two-step sign-in, a sign-in from a new place and device, a new API key, a new owner, a used recovery code.
+- The risk report by e-mail, every week or month.
+- A GitHub action that marks findings in pull requests.
+- Every domain, address and company name is a setting. Two domains can work at once: docs/DOMAIN-MOVE.md.
+
 ### Changed
 - The brand is MANGSRI Technologies.
 - New design. The first page says in one sentence what to fix now, and shows for each finding why it matters, where it is, and a typical line before and after. Tables for everything else. One top bar replaces the side menu.
