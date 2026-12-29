@@ -134,6 +134,33 @@ def main():
         check("during a scan nothing is reported before it is found", "keypair.js" not in during and "47 " not in during)
         page.get_by_text("keys.py").first.wait_for(timeout=60000)
         check("the result names the scanned file", True)
+
+        # Words beside a score must never say more than was found
+        claims = ("Quantum Safe", "COMPLIANT", "PQC-READY", "Modern Cryptography Posture", "strong post-quantum readiness")
+        clean = {"quantum_readiness_score": 100, "total_findings": 0, "findings": [], "warning": "33 file(s) were excluded.", "scan_summary": {"files_scanned": 3}}
+        page.unroute("**/public-scan-zip")
+        page.route("**/public-scan-zip", lambda route: route.fulfill(json=clean))
+        page.get_by_role("button", name="Run Scan").click()
+        page.get_by_text("No known risks matched in the files read").first.wait_for()
+        check("a clean, partial scan makes no claim", not any(c in page.locator("body").inner_text() for c in claims))
+        for button in ("PDF Report", "NIST Report"):
+            with page.expect_popup() as popup:
+                page.get_by_role("button", name=button).click()
+            text = popup.value.locator("body").inner_text()
+            check(f"{button} makes no claim and says so", "not proof" in text and "excluded" in text and not any(c in text for c in claims))
+            popup.value.close()
+        page.goto(f"{SITE}/tls")
+        page.route("**/analyze-tls", lambda route: route.fulfill(json={
+            "domain": "example.com", "tls_version": "TLSv1.3", "cipher_suite": "TLS_AES_128_GCM_SHA256", "cipher_bits": 128, "quantum_safe": True, "tls_score": 75,
+            "grade": "A+", "grade_description": "Excellent", "pqc_key_exchange_status": "supported", "pqc_group": "X25519MLKEM768", "issues": [],
+            "certificate": {"public_key": "ECDSA secp256r1", "quantum_vulnerable": True, "cert_expires": "Jan 28 2027"}}))
+        page.get_by_placeholder("google.com or https://github.com").fill("example.com")
+        page.get_by_role("button", name="Analyze TLS").click()
+        page.get_by_text("Post-quantum key exchange offered").wait_for()
+        text = page.locator(".main-content").inner_text()
+        check("the TLS labels agree with each other", "75/100" not in text and "Upgrade Needed" not in text and "ALIGNED" not in text and "ECDSA secp256r1" in text)
+        if len(sys.argv) > 1:
+            page.screenshot(path=sys.argv[1], full_page=True)
         browser.close()
     print(f"{passed} checks passed, {len(failed)} problems")
     sys.exit(bool(failed))
