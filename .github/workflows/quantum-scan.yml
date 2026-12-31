@@ -59,7 +59,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci-only
           POSTGRES_DB: qg
-        ports: ["5432:5432"]
+        ports: ["127.0.0.1:5432:5432"]      # only there: the lab has a database on its own address
         options: >-
           --health-cmd pg_isready --health-interval 5s --health-retries 10
 
