@@ -2,7 +2,7 @@
 // API this build talks to: production, staging and local tests get the same rules, each with its own address.
 // Only one Vercel configuration file may exist, so there is no vercel.json.
 
-import { apiOf, PRODUCTION_API, redirectsFrom, siteConfig } from "./site.config.mjs";
+import { apiOf, isPreview, PRODUCTION_API, redirectsFrom, siteConfig } from "./site.config.mjs";
 
 const env = process.env;
 export { apiOf, PRODUCTION_API };
@@ -52,7 +52,7 @@ export const config = {
         { key: "X-Frame-Options", value: "DENY" },
         { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
         { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
-        ...(env.VITE_STAGE === "staging" || env.VERCEL_ENV === "preview" ? [{ key: "X-Robots-Tag", value: "noindex" }] : []),
+        ...(env.VITE_STAGE === "staging" || isPreview(env) ? [{ key: "X-Robots-Tag", value: "noindex" }] : []),
       ],
     },
     { source: "/assets/(.*)", headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }] },

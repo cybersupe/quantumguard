@@ -1,6 +1,7 @@
 // Writes each public page as real HTML, so search engines and slow phones get the text without running code.
 import fs from "node:fs";
 import path from "node:path";
+import { writeFor } from "./cloudflare.mjs";
 import { siteConfig } from "./site.config.mjs";
 import { META, render } from "./build-ssr/server.js";
 
@@ -23,5 +24,6 @@ for (const [url, [title, text]] of Object.entries(META)) {
 }
 fs.writeFileSync("build/sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${Object.keys(META).map((u) => `  <url><loc>${SITE}${u}</loc></url>`).join("\n")}\n</urlset>\n`);
 fs.writeFileSync("build/robots.txt", `User-agent: *\nAllow: /\nDisallow: /app\n\nSitemap: ${SITE}/sitemap.xml\n`);
+if (process.env.CF_PAGES || process.env.SITE_HOST === "cloudflare") writeFor("build", process.env);
 fs.rmSync("build-ssr", { recursive: true });
 console.log(`${Object.keys(META).length} pages written`);

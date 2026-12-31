@@ -5,6 +5,7 @@
 # rows, a digest of the contents of every table, and the access rules.
 # The copy holds personal data: keep it encrypted and off shared drives.
 # To check an old backup file again:  SCRATCH_URL=...  ops/backup.sh --verify file.dump
+# To compare two databases and change nothing:  DATABASE_URL=...  SCRATCH_URL=...  ops/backup.sh --compare
 set -eu
 : "${SCRATCH_URL:?}"
 export PGTZ=UTC PGOPTIONS="-c extra_float_digits=3"
@@ -38,6 +39,11 @@ fi
 
 : "${DATABASE_URL:?}"
 [ "$DATABASE_URL" != "$SCRATCH_URL" ] || { echo "SCRATCH_URL must be a different database"; exit 1; }
+if [ "${1:-}" = --compare ]; then
+  work=$(mktemp -d); content "$DATABASE_URL" > "$work/one"; content "$SCRATCH_URL" > "$work/two"
+  if cmp -s "$work/one" "$work/two"; then cat "$work/one"; rm -r "$work"; echo "Both databases hold the same."; exit 0; fi
+  diff "$work/one" "$work/two" || true; rm -r "$work"; echo "They differ in the tables above."; exit 1
+fi
 empty; mkdir -p "${1:-backups}"
 file="${1:-backups}/backup-$(date -u +%Y%m%d-%H%M%S).dump"
 set -- ; for t in $short; do set -- "$@" "--exclude-table-data=$t"; done

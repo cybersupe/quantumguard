@@ -13,7 +13,7 @@ if ($Remove) {
   exit
 }
 $name = "quantumguard-collector-windows-amd64.exe"
-$want = ((Get-Content "$PSScriptRoot\SHA256SUMS") -match " $([regex]::Escape($name))$" | Select-Object -First 1) -split " " | Select-Object -First 1
+$want = ((Get-Content "$PSScriptRoot\SHA256SUMS") -match "[ *]$([regex]::Escape($name))$" | Select-Object -First 1) -split " " | Select-Object -First 1
 if ((Get-FileHash "$PSScriptRoot\$name" -Algorithm SHA256).Hash -ne $want) { throw "$name is damaged. Nothing was installed." }
 New-Item -ItemType Directory -Force $program, $data | Out-Null
 Copy-Item "$PSScriptRoot\$name" $exe -Force

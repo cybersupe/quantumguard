@@ -7,8 +7,11 @@ export const DEFAULT_SITE = "https://quantumguard.site", PRODUCTION_API = "https
 const tidy = (v) => (v || "").trim().replace(/\/+$/, "");
 const good = (v, name) => { if (v && !/^https:\/\/[a-z0-9.-]+$/.test(v) && !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(v)) throw new Error(`${name} must be an https:// address without a path`); return v; };
 
+// A build that is not the live site: any branch but the main one, at Vercel or at Cloudflare Pages
+export const isPreview = (e) => e.VERCEL_ENV === "preview" || (!!e.CF_PAGES && e.CF_PAGES_BRANCH !== (e.PRODUCTION_BRANCH || "main"));
+
 // A preview must never quietly use the production API. Without VITE_API_URL it has none, and says so.
-export const apiOf = (e) => tidy(e.VITE_API_URL) || (e.VERCEL_ENV === "preview" ? "" : sitesOf(e)[0].api);
+export const apiOf = (e) => tidy(e.VITE_API_URL) || (isPreview(e) ? "" : sitesOf(e)[0].api);
 
 export function sitesOf(e) {
   const list = (e.VITE_SITES || "").split(",").map((pair) => pair.split("=").map(tidy)).filter(([site]) => site);
@@ -17,7 +20,7 @@ export function sitesOf(e) {
 }
 
 export function siteConfig(e) {
-  const sites = sitesOf(e), preview = e.VERCEL_ENV === "preview", api = good(apiOf(e), "VITE_API_URL");
+  const sites = sitesOf(e), preview = isPreview(e), api = good(apiOf(e), "VITE_API_URL");
   const domain = e.VITE_MAIL_DOMAIN || new URL(DEFAULT_SITE).hostname;
   const mail = (name) => e[`VITE_${name.toUpperCase()}_ADDRESS`] || `${name}@${domain}`;
   return {

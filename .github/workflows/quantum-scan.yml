@@ -96,7 +96,7 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:5432/qg
         run: |
-          sudo -E env "PATH=$PATH" python -m coverage run -m pytest -q -rs | tee pytest.log
+          sudo env "PATH=$PATH" "TEST_DATABASE_URL=$TEST_DATABASE_URL" python -m coverage run -m pytest -q -rs | tee pytest.log
           test "${PIPESTATUS[0]}" -eq 0
           if grep -q " skipped" pytest.log; then echo "Skipped tests are not allowed in CI"; exit 1; fi
 
@@ -205,6 +205,8 @@ jobs:
           pg() { docker run --rm --network host -v "$PWD:/w" -w /w "$@"; }
           pg postgres:17-alpine psql postgresql://postgres@127.0.0.1:5432/e2e -c "CREATE DATABASE scratch"
           pg -e DATABASE_URL=postgresql://postgres@127.0.0.1:5432/e2e -e SCRATCH_URL=postgresql://postgres@127.0.0.1:5432/scratch postgres:17-alpine sh ops/backup.sh /tmp/backup
+          # Moving to another database server: copy, compare, refuse mistakes, go back
+          pg -e ADMIN_URL=postgresql://postgres@127.0.0.1:5432 postgres:17-alpine sh tests/move_database.sh
       - if: always()
         uses: actions/upload-artifact@v4
         with: {name: screenshots, path: /tmp/shots}

@@ -23,5 +23,5 @@ if [ "${1:-}" = --docker ]; then
   docker save quantumguard/collector:latest -o dist/quantumguard-collector-docker.tar
   rm -r dist/image
 fi
-(cd dist && find . -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
+(cd dist && find . -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort | xargs sha256sum | sed 's/ \*/  /' > SHA256SUMS)
 echo "Version $version in collector/dist"; cat dist/SHA256SUMS

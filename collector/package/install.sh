@@ -13,7 +13,7 @@ if [ "${1:-}" = --remove ]; then
 fi
 case "$(uname -m)" in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) echo "No program for $(uname -m)"; exit 1;; esac
 file="quantumguard-collector-linux-$arch"
-grep " $file\$" SHA256SUMS | sha256sum -c --quiet - || { echo "$file is damaged. Nothing was installed."; exit 1; }
+grep "[ *]$file\$" SHA256SUMS | sha256sum -c --quiet - || { echo "$file is damaged. Nothing was installed."; exit 1; }
 id quantumguard >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin quantumguard
 install -m 0755 "$file" /usr/local/bin/quantumguard-collector
 # Sticky: the service can add its own files here, but not replace the settings
