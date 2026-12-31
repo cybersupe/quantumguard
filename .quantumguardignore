@@ -4,3 +4,7 @@ tests/*
 examples/*
 dashboard/src/site/*
 dashboard/src/lib.js
+dashboard/src/Fix.jsx
+core/cryptorules.py
+collector/internal/find/*
+lab/*

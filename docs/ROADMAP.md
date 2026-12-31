@@ -44,6 +44,7 @@ Updated December 29, 2026. "Working" means built and covered by automatic tests.
 | 14a | P1 | A small server for the mTLS gateway | Founder, developer | 1 day | The website shows "Mutual TLS" |
 | 14b | P2 | Code signing for Windows and Linux files | Founder | | SmartScreen does not warn |
 | 14c | P2 | Try each integration with the real product | Developer | 4 days | INTEGRATIONS.md is updated |
+| 14e | P1 | Collectors sign with ML-DSA next to ECDSA | Developer | 4 days | The self-scan lists no known finding for collectors |
 | 14d | P2 | SAML, SCIM | Developer | 10 days | A customer asked for it |
 | 15 | P3 | Certificate and SSH key inventory from uploads | Security engineer | 6 days | Expiry and key type are shown |
 | 16 | P3 | Screen-reader test with a real user | Designer | 2 days | Problems are fixed |

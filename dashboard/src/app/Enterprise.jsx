@@ -148,12 +148,12 @@ export function ExecutiveReport() {
 }
 
 const TOOLS = {
-  splunk: { name: "Splunk", about: "New findings go to an HTTP Event Collector.", secret: "HEC token", fields: [["url", "Address", "https://http-inputs-acme.splunkcloud.com"], ["index", "Index, if not the default", ""]] },
-  sentinel: { name: "Microsoft Sentinel", about: "New findings go to a table through the Logs Ingestion API.", secret: "Client secret", fields: [["tenant", "Tenant ID", ""], ["client", "Application ID", ""], ["url", "Logs ingestion address", "https://acme-abcd.eastus-1.ingest.monitor.azure.com"], ["rule", "Data collection rule (immutable ID)", "dcr-..."], ["stream", "Stream", "Custom-QuantumGuard_CL"]] },
-  webhook: { name: "Webhook", about: "New findings go to your own address as JSON, with an HMAC-SHA256 signature.", secret: "Signing secret", fields: [["url", "Address", "https://example.com/hook"]] },
-  jira: { name: "Jira", about: "Make a ticket from a finding with one click.", secret: "API token", fields: [["url", "Address", "https://acme.atlassian.net"], ["email", "E-mail of the account", ""], ["project", "Project key", "SEC"], ["type", "Issue type", "Task"]] },
-  servicenow: { name: "ServiceNow", about: "Make an incident from a finding with one click.", secret: "Password", fields: [["url", "Address", "https://acme.service-now.com"], ["user", "User name", ""]] },
-  github: { name: "GitHub", about: "Make an issue from a finding with one click.", secret: "Fine-grained token with access to issues", fields: [["repository", "Repository", "owner/name"]] },
+  splunk: { name: "Splunk", about: "New findings go to an HTTP Event Collector.", asks: "HEC token", fields: [["url", "Address", "https://http-inputs-acme.splunkcloud.com"], ["index", "Index, if not the default", ""]] },
+  sentinel: { name: "Microsoft Sentinel", about: "New findings go to a table through the Logs Ingestion API.", asks: "Client secret", fields: [["tenant", "Tenant ID", ""], ["client", "Application ID", ""], ["url", "Logs ingestion address", "https://acme-abcd.eastus-1.ingest.monitor.azure.com"], ["rule", "Data collection rule (immutable ID)", "dcr-..."], ["stream", "Stream", "Custom-QuantumGuard_CL"]] },
+  webhook: { name: "Webhook", about: "New findings go to your own address as JSON, with an HMAC-SHA256 signature.", asks: "Signing secret", fields: [["url", "Address", "https://example.com/hook"]] },
+  jira: { name: "Jira", about: "Make a ticket from a finding with one click.", asks: "API token", fields: [["url", "Address", "https://acme.atlassian.net"], ["email", "E-mail of the account", ""], ["project", "Project key", "SEC"], ["type", "Issue type", "Task"]] },
+  servicenow: { name: "ServiceNow", about: "Make an incident from a finding with one click.", asks: "Password", fields: [["url", "Address", "https://acme.service-now.com"], ["user", "User name", ""]] },
+  github: { name: "GitHub", about: "Make an issue from a finding with one click.", asks: "Fine-grained token with access to issues", fields: [["repository", "Repository", "owner/name"]] },
 };
 export function Integrations() {
   const from = useApi("/integrations"), act = useAction(), [open, setOpen] = useState(null), [ask, setAsk] = useState(null);
@@ -164,5 +164,5 @@ export function Integrations() {
 }
 function ToolForm({ t, now, save, busy }) {
   const [f, setF] = useState(now?.settings || Object.fromEntries(t.fields.map(([k]) => [k, k === "type" ? "Task" : ""]))), [secret, setSecret] = useState("");
-  return (<form style={{ marginTop: "1.2rem", maxWidth: 520 }} onSubmit={(e) => { e.preventDefault(); save({ settings: f, secret }); }}>{t.fields.map(([k, label, hint]) => <Field key={k} label={label} value={f[k] || ""} required={k !== "index"} placeholder={hint} autoComplete="off" onChange={(e) => setF({ ...f, [k]: e.target.value })} />)}<Field label={t.secret} type="password" autoComplete="off" value={secret} required={!now} onChange={(e) => setSecret(e.target.value)} hint={now ? "Leave empty to keep the saved one." : "Stored encrypted. We never show it again."} /><button className="btn" disabled={busy}>Save</button></form>);
+  return (<form style={{ marginTop: "1.2rem", maxWidth: 520 }} onSubmit={(e) => { e.preventDefault(); save({ settings: f, secret }); }}>{t.fields.map(([k, label, hint]) => <Field key={k} label={label} value={f[k] || ""} required={k !== "index"} placeholder={hint} autoComplete="off" onChange={(e) => setF({ ...f, [k]: e.target.value })} />)}<Field label={t.asks} type="password" autoComplete="off" value={secret} required={!now} onChange={(e) => setSecret(e.target.value)} hint={now ? "Leave empty to keep the saved one." : "Stored encrypted. We never show it again."} /><button className="btn" disabled={busy}>Save</button></form>);
 }
