@@ -11,9 +11,11 @@ MANGSRI Technologies is the company brand and QuantumGuard is its product, so wi
 | Address | What | Where it runs |
 |---|---|---|
 | `example.com` | MANGSRI Technologies | Cloudflare Pages |
-| `quantumguard.example.com` | QuantumGuard | Vercel |
+| `example.com/it-services` | IT Services: a page of the company site. `services.example.com` leads to it | Cloudflare Pages |
+| `quantumguard.example.com` | QuantumGuard | Cloudflare Pages, see CLOUDFLARE.md |
 | `api.example.com` | QuantumGuard API | Render |
 | `academy.example.com` | QuantumGuard Academy, when it opens | To be decided |
+| `staging.example.com`, `api-staging.example.com` | Trying a release, see STAGING.md | Cloudflare Pages, Render |
 
 The site and its API must be under the same domain. Browsers send the sign-in cookie only then.
 

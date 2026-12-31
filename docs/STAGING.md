@@ -22,7 +22,7 @@ Cookies, headers, limits, tenant separation and the Content Security Policy come
    | `FIREBASE_PROJECT_ID` | A second Firebase project |
 
    Add the custom domain `api-staging.quantumguard.site`.
-3. **Site on Vercel,** for the branch only: `VITE_API_URL=https://api-staging.quantumguard.site`, `VITE_STAGE=staging`, `VITE_FIREBASE_PROJECT`, `VITE_FIREBASE_KEY`, `VITE_FIREBASE_APP`. Domain `staging.quantumguard.site`.
+3. **Site:** a second Cloudflare Pages project with `PRODUCTION_BRANCH=staging`, see CLOUDFLARE.md, or Vercel for the branch only. Set `VITE_API_URL=https://api-staging.quantumguard.site`, `VITE_STAGE=staging`, `VITE_FIREBASE_PROJECT`, `VITE_FIREBASE_KEY`, `VITE_FIREBASE_APP`. Domain `staging.quantumguard.site`.
 4. **Check it:**
 
        python ops/check_deployment.py https://staging.quantumguard.site https://api-staging.quantumguard.site staging
