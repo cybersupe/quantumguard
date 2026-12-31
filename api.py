@@ -235,19 +235,39 @@ class BlockingPool(ThreadedConnectionPool):
     def __init__(self, minconn, maxconn, **kwargs):
         super().__init__(minconn, maxconn, **kwargs)
         self._slots = threading.BoundedSemaphore(maxconn)
+        self._last_used: dict[int, float] = {}        # when each connection was last handed back
 
     def getconn(self, key=None):
         if not self._slots.acquire(timeout=10):
             raise psycopg2.OperationalError("connection pool timeout")
         try:
-            return super().getconn(key)
+            while True:
+                conn = super().getconn(key)
+                if self._alive(conn):
+                    return conn
+                super().putconn(conn, key, close=True)
         except Exception:
             self._slots.release()
             raise
 
+    def _alive(self, conn) -> bool:
+        """Databases that sleep when idle drop our connections. Check one before reusing it after a pause."""
+        if time.monotonic() - self._last_used.get(id(conn), time.monotonic()) < 30:
+            return True
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+            conn.rollback()
+            return True
+        except psycopg2.Error:
+            return False
+
     def putconn(self, conn=None, key=None, close=False):
         try:
+            self._last_used[id(conn)] = time.monotonic()
             super().putconn(conn, key, close)
+            if conn.closed:
+                self._last_used.pop(id(conn), None)
         finally:
             self._slots.release()
 

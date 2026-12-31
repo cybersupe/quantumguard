@@ -2,10 +2,11 @@
 
 import concurrent.futures
 import psycopg2
+import psycopg2
 import pytest
 
 import api
-from tests.conftest import needs_db
+from tests.conftest import TEST_DB, needs_db
 from tests.test_security import make_zip, upload
 
 pytestmark = needs_db
@@ -151,3 +152,16 @@ def test_unusable_database_stops_startup(monkeypatch):
             api.init_db()
     finally:
         api.db_pool = before
+
+
+def test_connections_that_the_database_closed_are_replaced(client):
+    """Neon and similar services close idle connections. The next visitor must not see an error."""
+    with api.db_cursor() as cur:
+        cur.execute("SELECT pg_backend_pid() AS me")
+        mine = cur.fetchone()["me"]
+    with psycopg2.connect(TEST_DB) as admin, admin.cursor() as cur:
+        cur.execute("SELECT pg_terminate_backend(%s)", (mine,))
+    if hasattr(api.db_pool, "_last_used"):
+        api.db_pool._last_used = {k: v - 60 for k, v in api.db_pool._last_used.items()}      # a quiet minute has passed
+    for _ in range(12):
+        assert client.post("/auth/login", json={"email": "nobody@example.com", "password": "x"}).status_code in (401, 429)
