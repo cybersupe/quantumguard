@@ -243,8 +243,8 @@ def remind_accepted() -> None:
 
 
 def tidy() -> None:
-    from services import risk
-    remind_accepted(), risk.send_due()
+    from services import collectors, estate, integrations, risk
+    remind_accepted(), risk.send_due(), collectors.tidy(), estate.tidy(), integrations.deliver()
     days = int(os.getenv("SCAN_RETENTION_DAYS", "365"))
     with system_cursor() as cur:
         cur.execute("DELETE FROM scan_history WHERE created_at < NOW() - make_interval(days => %s)", (days,))

@@ -11,13 +11,14 @@ import psycopg2
 import pytest
 
 import api
+from core import totp
 from tests.conftest import TEST_DB, needs_db
 from tests.test_security import make_zip, upload
 
 pytestmark = [needs_db, pytest.mark.usefixtures("client")]
 ROOT = Path(__file__).parent.parent
-TENANT = {"users", "scan_history", "organizations", "org_members", "org_invitations", "api_keys", "assets", "plan_tasks", "notifications", "notification_reads", "audit_log", "support_tickets", "support_messages", "report_mails"}
-SYSTEM = {"scan_ratings", "email_tokens", "leads", "schema_migrations", "sessions", "identities", "auth_failures", "deployment", "rate_limits", "sso_connections", "sso_domains", "sso_logins"}
+TENANT = {"users", "scan_history", "organizations", "org_members", "org_invitations", "api_keys", "assets", "plan_tasks", "notifications", "notification_reads", "audit_log", "support_tickets", "support_messages", "report_mails", "collectors", "collector_scans", "collector_runs", "crypto_items", "estate_tasks", "estate_days", "integrations", "integration_events"}
+SYSTEM = {"scan_ratings", "email_tokens", "leads", "schema_migrations", "sessions", "identities", "auth_failures", "deployment", "rate_limits", "sso_connections", "sso_domains", "sso_logins", "collector_authority", "collector_nonces"}
 
 
 @contextmanager
@@ -47,6 +48,14 @@ def two_orgs(client, person):
             cur.execute("INSERT INTO notification_reads (user_id) VALUES (%s)", (p.id,))
             cur.execute("INSERT INTO support_tickets (id, org_id, user_id, subject, category, shared) VALUES (%s, %s, %s, 's', 'question', TRUE)", (org, org, p.id))
             cur.execute("INSERT INTO report_mails (org_id, user_id, every, next_at) VALUES (%s, %s, 'week', NOW() + INTERVAL '9 days')", (org, p.id))
+            cur.execute("INSERT INTO collectors (id, org_id, name) VALUES (%s, %s, 'c')", (org, org))
+            cur.execute("INSERT INTO collector_scans (id, org_id, collector_id, kind, authorized_name) VALUES (%s, %s, %s, 'computer', 'x')", (org, org, org))
+            cur.execute("INSERT INTO collector_runs (id, org_id, scan_id, collector_id) VALUES (%s, %s, %s, %s)", (org, org, org, org))
+            cur.execute("INSERT INTO crypto_items (org_id, collector_id, source, kind, place, key, data) VALUES (%s, %s, 'network', 'port', '10.0.0.1', '1', '{}')", (org, org))
+            cur.execute("INSERT INTO estate_tasks (org_id, rule) VALUES (%s, 'tls_old')", (org,))
+            cur.execute("INSERT INTO estate_days (org_id, day, data) VALUES (%s, NOW(), '{}')", (org,))
+            cur.execute("INSERT INTO integrations (id, org_id, kind, settings, secret) VALUES (%s, %s, 'webhook', '{}', %s)", (org, org, totp.seal("x")))
+            cur.execute("INSERT INTO integration_events (org_id, integration_id, event, next_at) VALUES (%s, %s, '{}', NOW() + INTERVAL '9 days')", (org, org))
             cur.execute("INSERT INTO support_messages (id, ticket_id, author_id, body) VALUES (%s, %s, %s, 'private words')", (org, org, p.id))
         p.org = org
         out.append(p)

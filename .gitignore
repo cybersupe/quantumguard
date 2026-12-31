@@ -10,3 +10,5 @@ reports/
 *service-account*.json
 *adminsdk*.json
 .coverage
+lab/server/server
+collector/dist/

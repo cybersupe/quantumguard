@@ -1,0 +1,36 @@
+[Unit]
+Description=QuantumGuard Enterprise Collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=quantumguard
+ExecStart=/usr/local/bin/quantumguard-collector run
+Restart=on-failure
+RestartSec=30
+# 3 means that it was revoked: do not come back
+RestartPreventExitStatus=3
+# A second line of limits, besides those in collector.json
+MemoryMax=256M
+CPUQuota=100%
+TasksMax=64
+Nice=10
+# It may read the system, write only its own folder, and gain no rights
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/quantumguard
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

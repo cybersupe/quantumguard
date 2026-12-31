@@ -7,6 +7,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
 SAY = {
+    "GET /collectors": "Collectors, scheduled scans and past runs", "POST /collectors": "Add a collector and get its one-time code", "DELETE /collectors/{collector_id}": "Delete a revoked collector and everything it found", "/collectors/{collector_id}/revoke": "Take away a collector's access",
+    "/collectors/stop": "Emergency stop for every collector", "/collectors/resume": "End the emergency stop", "/collectors/{collector_id}/scans": "Start or schedule an authorized scan", "/collectors/scans/{scan_id}": "Cancel a scan or its schedule",
+    "/collector/ca": "Public certificate for the mTLS gateway", "/collector/enroll": "For collectors: trade the one-time code for a certificate", "/collector/renew": "For collectors: a new certificate", "/collector/poll": "For collectors: ask for work and report progress", "/collector/results": "For collectors: send what was found",
+    "/estate": "Overview of everything collectors found", "/estate/items": "The inventory, with filters", "/estate/certificates": "Certificates, soonest end first", "PATCH /estate/work/{rule}": "Plan the repair of a kind of finding, or accept the risk", "DELETE /estate/work/{rule}": "Take it out of the plan", "/estate/work/{rule}/ticket/{kind}": "Make a ticket in Jira, ServiceNow or GitHub",
+    "/estate/evidence": "Findings and scans by standard", "/estate/cbom": "CBOM of the estate", "/integrations": "Connected tools", "POST /integrations/{kind}": "Connect a tool", "DELETE /integrations/{kind}": "Remove a tool and its token", "/integrations/{kind}/test": "Send a test message",
     "GET /org/sso": "Company sign-in settings, for the owner", "PATCH /org/sso": "Turn company sign-in on, or require it", "DELETE /org/sso": "Remove company sign-in", "POST /org/sso/domains": "Add an e-mail domain",
     "/org/sso/domains/{domain_id}/verify": "Look for the DNS record", "DELETE /org/sso/domains/{domain_id}": "Remove an e-mail domain", "/auth/sso/start": "Start a company sign-in", "/auth/sso/callback": "Where the company's server sends the browser back",
     "GET /support": "Own support requests, and shared ones for the owner and admins", "POST /support": "Send a support request", "/support/{ticket_id}": "A request with its answers", "/support/{ticket_id}/close": "Close a request",

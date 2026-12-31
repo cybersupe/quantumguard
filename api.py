@@ -839,7 +839,7 @@ class HardeningMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        limit = MAX_ZIP_SIZE + 64 * 1024 if scope["path"].endswith("-zip") else MAX_JSON_BODY
+        limit = MAX_ZIP_SIZE + 64 * 1024 if scope["path"].endswith("-zip") else 2 * 1024 * 1024 if scope["path"] == "/collector/results" else MAX_JSON_BODY
         length = dict(scope["headers"]).get(b"content-length", b"0")
         if not length.isdigit() or int(length) > limit:
             return await JSONResponse({"detail": friendly_error("ZIP too large") if limit > MAX_ZIP_SIZE
@@ -2037,6 +2037,6 @@ def ratings_summary(request: Request):
 # Imported last: they add their endpoints to `app` and use the helpers defined above.
 
 from core import mailer, sessions  # noqa: E402
-from services import accounts, assets, billing, business, plan, risk, scans, sso, support  # noqa: E402,F401
+from services import accounts, assets, billing, business, collectors, estate, integrations, plan, risk, scans, sso, support  # noqa: E402,F401
 
 app.add_exception_handler(sessions.Reauth, _ask_again)

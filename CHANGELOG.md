@@ -19,6 +19,10 @@
 - Plan and usage for each organization, and buying a Team plan through Stripe. Off until a price is set.
 - The audit log can be filtered and downloaded. A status page checks the service from the visitor's browser.
 
+- **QuantumGuard Enterprise**: a collector for Linux, Windows and Docker that finds TLS, SSH, certificates, libraries, settings and cloud keys inside a company network. See docs/ENTERPRISE.md.
+- Network overview, cryptographic inventory, certificates, repair plan, evidence for standards, executive report and a CBOM of the network.
+- Splunk, Microsoft Sentinel, webhook, Jira, ServiceNow and GitHub.
+- A lab of real servers with known settings, for tests and demonstrations.
 - Company sign-in with OpenID Connect. The owner proves the e-mail domain, and can require it for everyone else.
 - Security messages: new password, two-step sign-in, a sign-in from a new place and device, a new API key, a new owner, a used recovery code.
 - The risk report by e-mail, every week or month.

@@ -52,13 +52,38 @@ Send a token as `Authorization: Bearer <token>`, or an organization key as `X-AP
 | GET | `/badge/{owner}/{repo}` | Score badge as SVG | Anyone |  |
 | POST | `/billing-info` | Plan, next billing date and usage for the billing page. | Signed in | `session_id`? |
 | POST | `/check-agility` | How easily can the cryptography be changed? | Anyone. Token or `X-API-Key` raises the limit | `github_url` `github_token`? |
+| GET | `/collector/ca` | Public certificate for the mTLS gateway | Anyone |  |
+| POST | `/collector/enroll` | For collectors: trade the one-time code for a certificate | Anyone | `code` `csr` `host`? `platform`? `version`? |
+| POST | `/collector/poll` | For collectors: ask for work and report progress | Anyone | `version`? `platform`? `host`? `stopped`? `job`? `done`? `total`? `networks`? `computer`? `clouds`? |
+| POST | `/collector/renew` | For collectors: a new certificate | Anyone | `csr` |
+| POST | `/collector/results` | For collectors: send what was found | Anyone | `job` `items`? `end`? `error`? |
+| GET | `/collectors` | Collectors, scheduled scans and past runs | Organization permission `scan:read` |  |
+| POST | `/collectors` | Add a collector and get its one-time code | Organization permission `collector:manage` | `name` |
+| POST | `/collectors/resume` | End the emergency stop | Organization permission `collector:manage` |  |
+| DELETE | `/collectors/scans/{scan_id}` | Cancel a scan or its schedule | Organization permission `scan:run` |  |
+| POST | `/collectors/stop` | Emergency stop for every collector | Organization permission `scan:run` |  |
+| DELETE | `/collectors/{collector_id}` | Delete a revoked collector and everything it found | Organization permission `collector:manage` |  |
+| POST | `/collectors/{collector_id}/revoke` | Take away a collector's access | Organization permission `collector:manage` |  |
+| POST | `/collectors/{collector_id}/scans` | Start or schedule an authorized scan | Organization permission `collector:manage` | `kind` `networks`? `ports`? `provider`? `per_second`? `every`? `authorized`? |
 | POST | `/contact` | Send a contact or demo request | Anyone | `topic` `name` `email` `company`? `message`? `website`? |
 | POST | `/create-checkout-session` | Start a payment. Off during the beta | Signed in | `session_id`? |
 | POST | `/customer-portal` | Stripe customer pages | Signed in | `session_id`? |
 | POST | `/demo/session` | Open the read-only demo | Anyone |  |
+| GET | `/estate` | Overview of everything collectors found | Organization permission `scan:read` |  |
+| GET | `/estate/cbom` | CBOM of the estate | Organization permission `scan:read` |  |
+| GET | `/estate/certificates` | Certificates, soonest end first | Organization permission `scan:read` |  |
+| GET | `/estate/evidence` | Findings and scans by standard | Organization permission `scan:read` |  |
+| GET | `/estate/items` | The inventory, with filters | Organization permission `scan:read` | `kind` `rule` `search` `severity` `gone` `offset` `limit` |
+| DELETE | `/estate/work/{rule}` | Take it out of the plan | Organization permission `scan:run` |  |
+| PATCH | `/estate/work/{rule}` | Plan the repair of a kind of finding, or accept the risk | Organization permission `scan:run` | `status`? `owner_email`? `due_on`? `clear_due`? `note`? `accept_reason`? `accept_until`? |
+| POST | `/estate/work/{rule}/ticket/{kind}` | Make a ticket in Jira, ServiceNow or GitHub | Organization permission `integration:manage` |  |
 | POST | `/export-cbom` | CBOM of a repository | Anyone. Token or `X-API-Key` raises the limit | `github_url` `github_token`? |
 | POST | `/export-cbom-zip` | CBOM of a ZIP file | Anyone. Token or `X-API-Key` raises the limit | `file` |
 | GET | `/health` | Is the service and its database up? | Anyone |  |
+| GET | `/integrations` | Connected tools | Organization permission `integration:manage` |  |
+| DELETE | `/integrations/{kind}` | Remove a tool and its token | Organization permission `integration:manage` |  |
+| POST | `/integrations/{kind}` | Connect a tool | Organization permission `integration:manage` | `settings` `secret`? |
+| POST | `/integrations/{kind}/test` | Send a test message | Organization permission `integration:manage` |  |
 | POST | `/internal/monitor` | Called on a timer from outside, because the free server sleeps when nobody visits. | Timer with `X-Monitor-Key` |  |
 | GET | `/inventory` | Every algorithm in the newest scan of each target, both to replace and acceptable. | Signed in |  |
 | GET | `/notifications` | Alerts | Signed in |  |

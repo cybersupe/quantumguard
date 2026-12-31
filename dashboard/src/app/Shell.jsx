@@ -3,8 +3,8 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { call, isSignedIn } from "../lib.js";
 import { Busy, Logo, Outcome, useAction, useMe } from "../ui.jsx";
 
-const NAV = [["/app", "Overview"], ["/app/scans", "Scans"], ["/app/inventory", "Inventory"], ["/app/plan", "Plan"], ["/app/assets", "Assets"], ["/app/report", "Report"], ["/app/alerts", "Alerts"], ["/app/team", "Team"]];
-const TITLES = { ...Object.fromEntries(NAV), "/app/plan": "Migration plan", "/app/report": "Risk report", "/app/support": "Support", "/app/scan": "New scan", "/app/settings": "Settings", "/app/admin": "Administration" };
+const NAV = [["/app", "Overview"], ["/app/scans", "Scans"], ["/app/inventory", "Inventory"], ["/app/plan", "Plan"], ["/app/assets", "Assets"], ["/app/estate", "Network"], ["/app/report", "Report"], ["/app/alerts", "Alerts"], ["/app/team", "Team"]];
+const TITLES = { ...Object.fromEntries(NAV), "/app/plan": "Migration plan", "/app/report": "Risk report", "/app/estate": "Corporate network", "/app/estate/inventory": "Cryptographic inventory", "/app/estate/certificates": "Certificates", "/app/estate/collectors": "Collectors", "/app/estate/evidence": "Evidence for standards", "/app/estate/report": "Executive report", "/app/estate/integrations": "Integrations", "/app/support": "Support", "/app/scan": "New scan", "/app/settings": "Settings", "/app/admin": "Administration" };
 
 function Account({ me, onOut }) {
   const [open, setOpen] = useState(false), box = useRef(null), { pathname } = useLocation();

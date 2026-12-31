@@ -9,6 +9,8 @@ Updated December 29, 2026. "Working" means built and covered by automatic tests.
 | Scanning | Code in 8 languages, dependencies, TLS, CBOM export | Working | Go, Rust, C and C++ use simple text rules, so more is missed |
 | Scanning | Private repositories | Partly | Works with a token for one scan. No scheduled checks |
 | Inventory | Algorithms, assets with proof of control, scheduled checks, alerts | Working | No keys from cloud services or hardware |
+| Network | Collector, internal scans, inventory, certificates, evidence, executive report | Working | Windows tested with Wine only. Azure and Google Cloud not tested. See ENTERPRISE.md |
+| Integrations | Splunk, Sentinel, webhook, Jira, ServiceNow, GitHub issues | Partly | Tested with stand-ins only |
 | Reporting | Scan report, comparison, risk report, CSV, PDF by printing, weekly or monthly report by e-mail | Working | |
 | Migration | Plan, owners, dates, accepted risks with a review date | Working | No link to Jira or other tools |
 | Accounts | Password, Google, two-step sign-in, sessions | Working | Google sign-in was not tried against the live Firebase project |
@@ -38,7 +40,11 @@ Updated December 29, 2026. "Working" means built and covered by automatic tests.
 | 11 | P2 | Scans in a background queue, and scheduled checks of private repositories | Developer | 8 days | A large repository finishes, and progress is shown |
 | 12 | P2 | Error tracking and uptime history | Developer | 3 days | The status page shows real history |
 | 13 | P2 | Label 200 findings from real open projects | Security engineer | 5 days | Published figures that others can repeat |
-| 14 | P3 | Jira and Slack | Developer | 6 days | A customer asked for it |
+| 14 | P1 | Try the collector on real Windows Server, and with real AWS, Azure and Google Cloud accounts | Developer | 3 days | COLLECTOR.md no longer lists them as untested |
+| 14a | P1 | A small server for the mTLS gateway | Founder, developer | 1 day | The website shows "Mutual TLS" |
+| 14b | P2 | Code signing for Windows and Linux files | Founder | | SmartScreen does not warn |
+| 14c | P2 | Try each integration with the real product | Developer | 4 days | INTEGRATIONS.md is updated |
+| 14d | P2 | SAML, SCIM | Developer | 10 days | A customer asked for it |
 | 15 | P3 | Certificate and SSH key inventory from uploads | Security engineer | 6 days | Expiry and key type are shown |
 | 16 | P3 | Screen-reader test with a real user | Designer | 2 days | Problems are fixed |
 

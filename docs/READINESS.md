@@ -2,6 +2,23 @@
 
 December 28, 2026. **Verdict: waiting for independent verification of the fixes in AUDIT-FIXES.md. Do not release before that. It is not ready for paying customers.**
 
+## Enterprise evidence: branch `v4/enterprise`, December 31, 2026
+
+| Check | Result |
+|---|---|
+| Service: unit, integration, security, tenant separation, real collector in the lab, real mTLS gateway | 453 passed |
+| Site unit tests | 16 passed |
+| Browser: the corporate product with a real collector and the lab | 65 checks, 0 problems |
+| Browser: every page and journey | 220 checks, 0 problems |
+| Browser: Back, Forward, Refresh | 227 checks, 0 problems |
+| Browser: every control pressed | 339 checks, 162 controls, 0 problems |
+| Browser: support, risks, plan | 35 checks, 0 problems |
+| Browser: two domains, e-mail, company sign-in | 29 checks, 0 problems |
+| Lab truth, Linux and Windows (Wine) builds | 26 of 26 results right on each |
+| Fuzzing of the four parsers that read answers and key files | One crash found and repaired, then none in 40 to 90 seconds each |
+
+Not tested: real Windows, real AWS, Azure or Google Cloud, Entra ID, Okta, Splunk, Sentinel, ServiceNow, Jira, a real company network, and GitHub's own run of these checks.
+
 ## Newer evidence: branch `v4/platform-ready`, December 29, 2026
 
 | Check | Result |

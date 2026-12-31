@@ -8,7 +8,7 @@ It signs sessions and seals two-step secrets. Nobody is signed out if you follow
 
 1. Make a new value: `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
 2. In Render, set `JWT_SECRET_KEY_PREVIOUS` to the old value and `JWT_SECRET_KEY` to the new one. Deploy.
-3. With both values and `DATABASE_URL` set in your own terminal, run `python ops/reseal_two_step.py`.
+3. With both values and `DATABASE_URL` set in your own terminal, run `python ops/reseal_two_step.py`. It also covers company sign-in, integrations and the collector authority. Without it no new collector can enroll.
 4. After 24 hours, remove `JWT_SECRET_KEY_PREVIOUS` and deploy.
 
 **After a leak:** do step 2 and 3, then remove the previous value at once instead of waiting. Everyone must sign in again, and that is what you want. If the database leaked too, two-step secrets are known: reset them and tell the people concerned.

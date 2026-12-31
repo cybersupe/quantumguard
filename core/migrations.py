@@ -271,17 +271,155 @@ MIGRATIONS = [
         ALTER TABLE report_mails ENABLE ROW LEVEL SECURITY;
         CREATE POLICY tenant ON report_mails TO quantumguard_tenant USING (user_id = qg_user() AND org_id IN (SELECT qg_orgs()));
     """),
+    # Collectors run inside a customer's network and report the cryptography they find
+    ("2026-12-31-collectors", """
+        ALTER TABLE organizations ADD COLUMN collectors_stopped_at TIMESTAMPTZ;          -- the emergency stop
+        CREATE TABLE collector_authority (          -- signs the client certificates of collectors
+            only_row    BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (only_row),
+            certificate TEXT NOT NULL,
+            sealed_key  TEXT NOT NULL
+        );
+        CREATE TABLE collectors (
+            id            TEXT PRIMARY KEY,
+            org_id        TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            name          TEXT NOT NULL,
+            status        TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'active', 'revoked')),
+            code_hash     TEXT UNIQUE,              -- one-time enrollment code
+            code_expires  TIMESTAMPTZ,
+            public_key    TEXT,
+            fingerprint   TEXT,                     -- of the client certificate
+            cert_expires  TIMESTAMPTZ,
+            old_key       TEXT,                     -- still accepted for a day after a renewal
+            old_fingerprint TEXT,
+            old_until     TIMESTAMPTZ,
+            host          TEXT NOT NULL DEFAULT '',
+            platform      TEXT NOT NULL DEFAULT '',
+            version       TEXT NOT NULL DEFAULT '',
+            allows        JSONB NOT NULL DEFAULT '{}',   -- what its own settings permit, as it told us
+            local_stop    BOOLEAN NOT NULL DEFAULT FALSE,
+            mtls          BOOLEAN NOT NULL DEFAULT FALSE,
+            last_seen     TIMESTAMPTZ,
+            offline_alerted BOOLEAN NOT NULL DEFAULT FALSE,
+            created_by    TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX idx_collectors_org ON collectors (org_id);
+        CREATE TABLE collector_nonces (nonce TEXT PRIMARY KEY, expires_at TIMESTAMPTZ NOT NULL);
+        CREATE TABLE collector_scans (
+            id            TEXT PRIMARY KEY,
+            org_id        TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            collector_id  TEXT NOT NULL REFERENCES collectors(id) ON DELETE CASCADE,
+            kind          TEXT NOT NULL CHECK (kind IN ('network', 'computer', 'cloud')),
+            networks      TEXT[] NOT NULL DEFAULT '{}',
+            ports         INTEGER[] NOT NULL DEFAULT '{}',
+            provider      TEXT NOT NULL DEFAULT '',
+            per_second    INTEGER NOT NULL DEFAULT 0,
+            every         TEXT NOT NULL DEFAULT 'once' CHECK (every IN ('once', 'daily', 'weekly')),
+            next_at       TIMESTAMPTZ,
+            authorized_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            authorized_name TEXT NOT NULL,          -- kept when the person leaves
+            created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX idx_collector_scans_due ON collector_scans (collector_id, next_at);
+        CREATE TABLE collector_runs (
+            id           TEXT PRIMARY KEY,
+            org_id       TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            scan_id      TEXT NOT NULL REFERENCES collector_scans(id) ON DELETE CASCADE,
+            collector_id TEXT NOT NULL REFERENCES collectors(id) ON DELETE CASCADE,
+            status       TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'failed', 'stopped')),
+            cancel       BOOLEAN NOT NULL DEFAULT FALSE,
+            done         INTEGER NOT NULL DEFAULT 0,
+            total        INTEGER NOT NULL DEFAULT 0,
+            found        INTEGER NOT NULL DEFAULT 0,
+            fresh        INTEGER NOT NULL DEFAULT 0,
+            vanished     INTEGER NOT NULL DEFAULT 0,
+            error        TEXT NOT NULL DEFAULT '',
+            started_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            heard_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            ended_at     TIMESTAMPTZ
+        );
+        CREATE INDEX idx_collector_runs ON collector_runs (org_id, started_at DESC);
+        CREATE UNIQUE INDEX idx_one_run ON collector_runs (collector_id) WHERE status = 'running';
+        CREATE TABLE crypto_items (
+            id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            org_id       TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            collector_id TEXT NOT NULL REFERENCES collectors(id) ON DELETE CASCADE,
+            source       TEXT NOT NULL,             -- network, computer, or the cloud provider
+            kind         TEXT NOT NULL,
+            place        TEXT NOT NULL,
+            key          TEXT NOT NULL,
+            port         INTEGER,
+            data         JSONB NOT NULL,
+            alerted      TEXT[] NOT NULL DEFAULT '{}',
+            first_seen   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            last_seen    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            gone_at      TIMESTAMPTZ,
+            UNIQUE (collector_id, kind, place, key)
+        );
+        CREATE INDEX idx_crypto_items_org ON crypto_items (org_id, kind) WHERE gone_at IS NULL;
+        CREATE TABLE estate_tasks (                 -- one per rule: who fixes it, by when
+            org_id        TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            rule          TEXT NOT NULL,
+            status        TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'accepted')),
+            owner_id      TEXT REFERENCES users(id) ON DELETE SET NULL,
+            due_on        DATE,
+            note          TEXT NOT NULL DEFAULT '',
+            most          INTEGER NOT NULL DEFAULT 0,       -- the largest number of places seen, to measure progress
+            accept_reason TEXT NOT NULL DEFAULT '',
+            accept_until  DATE,
+            accepted_name TEXT NOT NULL DEFAULT '',
+            ticket_url    TEXT NOT NULL DEFAULT '',
+            updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (org_id, rule)
+        );
+        CREATE TABLE estate_days (                  -- one line a day, for the trend
+            org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            day    DATE NOT NULL,
+            data   JSONB NOT NULL,
+            PRIMARY KEY (org_id, day)
+        );
+        CREATE TABLE integrations (
+            id         TEXT PRIMARY KEY,
+            org_id     TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            kind       TEXT NOT NULL CHECK (kind IN ('splunk', 'sentinel', 'webhook', 'jira', 'servicenow', 'github')),
+            settings   JSONB NOT NULL,
+            secret     TEXT NOT NULL,               -- sealed like two-step secrets
+            enabled    BOOLEAN NOT NULL DEFAULT TRUE,
+            last_ok_at TIMESTAMPTZ,
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (org_id, kind)
+        );
+        CREATE TABLE integration_events (           -- waiting to be delivered
+            id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            org_id         TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            integration_id TEXT NOT NULL REFERENCES integrations(id) ON DELETE CASCADE,
+            event          JSONB NOT NULL,
+            tries          INTEGER NOT NULL DEFAULT 0,
+            next_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX idx_integration_events_due ON integration_events (next_at);
+    """),
+    ("2026-12-31-collectors-isolation", """
+        DO $$ DECLARE t TEXT; BEGIN
+            FOREACH t IN ARRAY ARRAY['collectors', 'collector_scans', 'collector_runs', 'crypto_items', 'estate_tasks', 'estate_days', 'integrations', 'integration_events'] LOOP
+                EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+                EXECUTE format('CREATE POLICY tenant ON %I TO quantumguard_tenant USING (org_id IN (SELECT qg_orgs()))', t);
+            END LOOP;
+        END $$;
+    """),
 ]
 
 TENANT_ROLE = "quantumguard_tenant"
-NEEDS_ROLE = {"2026-12-28-tenant-isolation", "2026-12-29-support-isolation", "2026-12-30-report-mails-isolation"}
+NEEDS_ROLE = {"2026-12-28-tenant-isolation", "2026-12-29-support-isolation", "2026-12-30-report-mails-isolation", "2026-12-31-collectors-isolation"}
 # What requests may touch at all. Everything else (sessions, identities, tokens, leads...) is out of their reach.
 GRANTS = f"""
     GRANT USAGE ON SCHEMA public TO {TENANT_ROLE};
     GRANT SELECT (id, email, name, plan, scan_count, created_at) ON users TO {TENANT_ROLE};
     GRANT SELECT, UPDATE ON organizations TO {TENANT_ROLE};
     GRANT SELECT ON audit_log TO {TENANT_ROLE};
-    GRANT SELECT, INSERT, UPDATE, DELETE ON scan_history, org_members, org_invitations, api_keys, assets, plan_tasks, notifications, notification_reads, support_tickets, support_messages, report_mails TO {TENANT_ROLE};
+    GRANT SELECT, INSERT, UPDATE, DELETE ON scan_history, org_members, org_invitations, api_keys, assets, plan_tasks, notifications, notification_reads, support_tickets, support_messages, report_mails, collectors, collector_scans, collector_runs, crypto_items, estate_tasks, estate_days, integrations, integration_events TO {TENANT_ROLE};
     GRANT USAGE ON SEQUENCE notifications_id_seq TO {TENANT_ROLE};
 """
 

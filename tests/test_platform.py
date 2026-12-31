@@ -443,7 +443,7 @@ def test_demo_is_real_output_and_read_only(client):
 
 
 def test_every_new_endpoint_refuses_strangers(client):
-    open_paths = {"/auth/verify-email", "/auth/forgot-password", "/auth/reset-password", "/auth/google", "/auth/google/link", "/auth/mfa/login", "/auth/sso/start", "/auth/sso/callback", "/contact", "/demo/session", "/internal/monitor"}
+    open_paths = {"/auth/verify-email", "/auth/forgot-password", "/auth/reset-password", "/auth/google", "/auth/google/link", "/auth/mfa/login", "/auth/sso/start", "/auth/sso/callback", "/collector/ca", "/collector/enroll", "/contact", "/demo/session", "/internal/monitor"}
     checked = 0
     for route in api.app.routes:
         module = getattr(getattr(route, "endpoint", None), "__module__", "")

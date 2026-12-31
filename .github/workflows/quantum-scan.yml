@@ -83,16 +83,25 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
 
+      - uses: actions/setup-go@v5
+        with: {go-version-file: collector/go.mod, cache: false}
+
+      - name: Servers for the lab
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q nginx-light openssh-server
+          sudo systemctl stop nginx ssh ssh.socket || true       # the lab starts its own, on its own addresses
+
+      # Root only for the lab's extra addresses and low ports
       - name: Unit, integration and security tests
         env:
           TEST_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:5432/qg
         run: |
-          python -m coverage run -m pytest -q -rs | tee pytest.log
+          sudo -E env "PATH=$PATH" python -m coverage run -m pytest -q -rs | tee pytest.log
           test "${PIPESTATUS[0]}" -eq 0
           if grep -q " skipped" pytest.log; then echo "Skipped tests are not allowed in CI"; exit 1; fi
 
       - name: Test coverage
-        run: python -m coverage report --fail-under=78
+        run: sudo chown "$USER" .coverage && python -m coverage report --fail-under=78
 
       - name: The audit's weaknesses, tried again
         env:
@@ -104,6 +113,45 @@ jobs:
 
       - name: Audit Python dependencies
         run: pip-audit -r requirements.txt
+
+  collector:
+    name: Collector on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix: {os: [ubuntu-latest, windows-latest]}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: collector/go.mod, cache: false}
+      - name: Check and test
+        working-directory: collector
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Build the package and install it as a customer would
+        shell: bash
+        run: sh collector/build.sh
+      - name: Linux
+        if: runner.os == 'Linux'
+        run: |
+          (cd collector/dist && sudo ./install.sh)
+          sudo sed -i 's/"allow_computer": false/"allow_computer": true/' /etc/quantumguard/collector.json
+          sudo -u quantumguard quantumguard-collector preview computer > found.jsonl
+          grep -q '"kind":"library"' found.jsonl && ! grep -q "BEGIN" found.jsonl
+          systemd-analyze verify /etc/systemd/system/quantumguard-collector.service
+      - name: Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $c = New-SelfSignedCertificate -DnsName ci.example -CertStoreLocation Cert:\LocalMachine\My
+          collector\dist\install.ps1
+          $exe = "$env:ProgramFiles\QuantumGuard\quantumguard-collector.exe"; $file = "$env:ProgramData\QuantumGuard\collector.json"
+          (Get-Content $file) -replace '"allow_computer": false', '"allow_computer": true' | Set-Content $file
+          $found = & $exe preview computer
+          if (-not ($found -match 'Windows Schannel') -or -not ($found -match 'ci.example')) { throw "Something is missing: $found" }
+          if ($found -match 'BEGIN') { throw "Key material in the output" }
+          if ((Get-ScheduledTask QuantumGuardCollector).Principal.UserId -notmatch 'LOCAL SERVICE') { throw "Wrong account" }
+          collector\dist\install.ps1 -Remove
 
   browser-tests:
     name: Browser and Accessibility Tests
