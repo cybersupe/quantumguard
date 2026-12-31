@@ -1,0 +1,32 @@
+name: Move database
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        type: choice
+        options: [check, copy, compare, unfreeze, return]
+        description: Start with check. See docs/DATABASE-MOVE.md
+permissions: {contents: read}
+concurrency: database
+jobs:
+  move:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OLD_URL: ${{ secrets.OLD_URL }}
+      NEW_URL: ${{ secrets.NEW_URL }}
+      PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+      STEP: ${{ inputs.step }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: cybersupe/quantumguard, ref: main, path: project}
+      - run: |
+          test "${#PASSPHRASE}" -ge 20 || { echo "Set a BACKUP_PASSPHRASE of 20 or more characters"; exit 1; }
+          mkdir out
+          docker run --rm --network host --user "$(id -u)" -e OLD_URL -e NEW_URL -v "$PWD:/w" -w /w postgres:18-alpine sh project/ops/move_database.sh "$STEP" out
+      - name: Encrypt the copy
+        if: always()
+        run: for f in out/*.dump; do [ -e "$f" ] || exit 0; gpg --batch --pinentry-mode loopback --passphrase-fd 0 --symmetric --cipher-algo AES256 "$f" <<< "$PASSPHRASE"; rm "$f"; done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: move, path: out, retention-days: 30, if-no-files-found: ignore}
