@@ -120,7 +120,7 @@ class Lab:
         subprocess.run(["go", "build", "-o", server, "./server"], cwd=HERE, check=True)
         web = self.certificate("intranet", small(2048))
         (self.folder / "nginx.conf").write_text(f"""pid {self.folder}/nginx.pid; error_log {self.folder}/nginx.log; daemon off; events {{}}
-http {{ access_log off; server {{ listen {NETWORK}.11:443 ssl; ssl_certificate {web[0]}; ssl_certificate_key {web[1]}; ssl_protocols TLSv1.2 TLSv1.3; ssl_ciphers ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-CHACHA20-POLY1305; return 200 "ok"; }} }}""")
+http {{ access_log off; server {{ listen {NETWORK}.11:443 ssl; ssl_certificate {web[0]}; ssl_certificate_key {web[1]}; ssl_protocols TLSv1.2 TLSv1.3; ssl_ecdh_curve X25519:prime256v1; ssl_ciphers ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-CHACHA20-POLY1305; return 200 "ok"; }} }}""")
         self.run("nginx", "-c", self.folder / "nginx.conf")
         tls = lambda last, cert, *how: self.run(server, f"{NETWORK}.{last}:443", *cert, *how, env={**os.environ, "GODEBUG": "rsa1024min=0,tlssha1=1"})  # noqa: E731
         tls(12, self.certificate("old-appliance", small(2048)), "1.0", "1.2", "classical", "broken")

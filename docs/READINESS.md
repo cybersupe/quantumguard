@@ -7,7 +7,7 @@ December 28, 2026. **Verdict: waiting for independent verification of the fixes 
 | Check | Result |
 |---|---|
 | Service: unit, integration, security, tenant separation, real collector in the lab, real mTLS gateway | 453 passed |
-| Site unit tests | 16 passed |
+| Site unit tests | 19 passed |
 | Browser: the corporate product with a real collector and the lab | 65 checks, 0 problems |
 | Browser: every page and journey | 220 checks, 0 problems |
 | Browser: Back, Forward, Refresh | 227 checks, 0 problems |
@@ -16,8 +16,13 @@ December 28, 2026. **Verdict: waiting for independent verification of the fixes 
 | Browser: two domains, e-mail, company sign-in | 29 checks, 0 problems |
 | Lab truth, Linux and Windows (Wine) builds | 26 of 26 results right on each |
 | Fuzzing of the four parsers that read answers and key files | One crash found and repaired, then none in 40 to 90 seconds each |
+| Browser: Back, Forward, Refresh on Cloudflare's own local server | 227 checks, 0 problems |
+| Moving the database and going back, `tests/move_database.sh` | 18 checks, 0 problems. Also rehearsed with the real version 3 server |
+| Real Windows, on GitHub's machine: build, install, find a certificate, run as LOCAL SERVICE, remove | Passed |
 
-Not tested: real Windows, real AWS, Azure or Google Cloud, Entra ID, Okta, Splunk, Sentinel, ServiceNow, Jira, a real company network, and GitHub's own run of these checks.
+GitHub runs these checks too, except the browser test of the corporate product. Its first runs found three mistakes in the build and the tests, and they are repaired: checksums written on Windows, a variable lost under `sudo`, and a lab server that followed the system's defaults.
+
+Not tested: a customer's Windows domain, real AWS, Azure or Google Cloud, Entra ID, Okta, Splunk, Sentinel, ServiceNow, Jira, a real company network, the real Render, Neon and Cloudflare accounts.
 
 ## Newer evidence: branch `v4/platform-ready`, December 29, 2026
 
